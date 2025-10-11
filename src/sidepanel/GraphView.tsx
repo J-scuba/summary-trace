@@ -69,6 +69,28 @@ export default function GraphView(props: Props) {
 
     const nodes = data.nodes.map((d) => ({ ...d }))
     const links = data.links.map((d) => ({ ...d }))
+    const nodeById = new Map(nodes.map((n) => [n.id, n]))
+
+    const incomingCounts = new Map<string, number>()
+    links.forEach((link) => {
+      const targetId = typeof link.target === 'string' ? link.target : link.target.id
+      incomingCounts.set(targetId, (incomingCounts.get(targetId) ?? 0) + 1)
+    })
+
+    const rootNodes = nodes.filter((node) => (incomingCounts.get(node.id) ?? 0) === 0)
+    if (rootNodes.length > 0) {
+      const leftOffset = 80
+      const verticalPadding = 60
+      const top = Math.min(verticalPadding, height / 2)
+      const bottom = Math.max(height - verticalPadding, top)
+      const span = Math.max(bottom - top, 0)
+      const step = rootNodes.length > 1 ? span / (rootNodes.length - 1) : 0
+
+      rootNodes.forEach((node, index) => {
+        node.fx = leftOffset
+        node.fy = top + step * index
+      })
+    }
 
     const color = d3
       .scaleOrdinal<string>()
@@ -152,12 +174,19 @@ export default function GraphView(props: Props) {
       .append('title')
       .text((d) => `${d.label}${d.url ? `\n${d.url}` : ''}`)
 
+    const resolve = (endpoint: GraphLink['source']) => {
+      if (typeof endpoint === 'string') {
+        return nodeById.get(endpoint)
+      }
+      return endpoint as GraphNode
+    }
+
     simulation.on('tick', () => {
       link
-        .attr('x1', (d) => (typeof d.source === 'string' ? 0 : d.source.x ?? 0))
-        .attr('y1', (d) => (typeof d.source === 'string' ? 0 : d.source.y ?? 0))
-        .attr('x2', (d) => (typeof d.target === 'string' ? 0 : d.target.x ?? 0))
-        .attr('y2', (d) => (typeof d.target === 'string' ? 0 : d.target.y ?? 0))
+        .attr('x1', (d) => resolve(d.source)?.x ?? 0)
+        .attr('y1', (d) => resolve(d.source)?.y ?? 0)
+        .attr('x2', (d) => resolve(d.target)?.x ?? 0)
+        .attr('y2', (d) => resolve(d.target)?.y ?? 0)
 
       node.attr('transform', (d) => `translate(${d.x}, ${d.y})`)
     })
