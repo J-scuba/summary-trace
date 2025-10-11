@@ -1,5 +1,5 @@
 import * as d3 from 'd3'
-import { createEffect } from 'solid-js'
+import { createEffect, createSignal, onCleanup } from 'solid-js'
 
 export type GraphNode = d3.SimulationNodeDatum & {
   id: string
@@ -24,12 +24,19 @@ type Props = { data: GraphData }
 
 export default function GraphView(props: Props) {
   let container: HTMLDivElement | undefined
+  let resizeObserver: ResizeObserver | undefined
+  let latestData: GraphData | undefined
 
-  function renderGraph(data?: GraphData) {
+  function renderGraph(data?: GraphData, size?: { width: number; height: number }) {
     if (!container) return
+    latestData = data
 
-    const width = container.clientWidth || 600
-    const height = 420
+    // const rect = container.getBoundingClientRect()
+    const measuredWidth = size?.width || container.clientWidth || 0
+    const measuredHeight = size?.height || container.clientHeight || 0
+    const width = Math.max(measuredWidth, 600)
+    const height = Math.max(measuredHeight, 420)
+    const margin = 40
 
     d3.select(container).selectAll('*').remove()
 
@@ -46,7 +53,7 @@ export default function GraphView(props: Props) {
       .append('marker')
       .attr('id', 'arrowhead')
       .attr('viewBox', '0 -5 10 10')
-      .attr('refX', 28)
+      .attr('refX', 24)
       .attr('refY', 0)
       .attr('markerWidth', 6)
       .attr('markerHeight', 6)
@@ -79,9 +86,9 @@ export default function GraphView(props: Props) {
 
     const rootNodes = nodes.filter((node) => (incomingCounts.get(node.id) ?? 0) === 0)
     if (rootNodes.length > 0) {
-      const leftOffset = 80
-      const verticalPadding = 60
-      const top = Math.min(verticalPadding, height / 2)
+      const leftOffset = margin
+      const verticalPadding = margin
+      const top = verticalPadding
       const bottom = Math.max(height - verticalPadding, top)
       const span = Math.max(bottom - top, 0)
       const step = rootNodes.length > 1 ? span / (rootNodes.length - 1) : 0
@@ -112,11 +119,11 @@ export default function GraphView(props: Props) {
 
     const zoomLayer = svg.append('g')
 
-    svg.call(
-      d3.zoom<SVGSVGElement, unknown>().on('zoom', (event) => {
-        zoomLayer.attr('transform', event.transform as any)
-      })
-    )
+    // svg.call(
+    //   d3.zoom<SVGSVGElement, unknown>().on('zoom', (event) => {
+    //     zoomLayer.attr('transform', event.transform as any)
+    //   })
+    // )
 
     const link = zoomLayer
       .append('g')
@@ -183,23 +190,40 @@ export default function GraphView(props: Props) {
 
     simulation.on('tick', () => {
       link
-        .attr('x1', (d) => resolve(d.source)?.x ?? 0)
-        .attr('y1', (d) => resolve(d.source)?.y ?? 0)
-        .attr('x2', (d) => resolve(d.target)?.x ?? 0)
-        .attr('y2', (d) => resolve(d.target)?.y ?? 0)
+        .attr('x1', (d) => resolve(d.source)?.x ?? margin)
+        .attr('y1', (d) => resolve(d.source)?.y ?? margin)
+        .attr('x2', (d) => resolve(d.target)?.x ?? width - margin)
+        .attr('y2', (d) => resolve(d.target)?.y ?? height - margin)
 
-      node.attr('transform', (d) => `translate(${d.x}, ${d.y})`)
+      node.attr('transform', (d) => {
+        d.x = Math.max(margin, Math.min(width - margin, d.x ?? margin))
+        d.y = Math.max(margin, Math.min(height - margin, d.y ?? margin))
+        return `translate(${d.x}, ${d.y})`
+      })
     })
   }
 
-  createEffect(() => {
-    renderGraph(props.data)
+
+  onCleanup(() => {
+    resizeObserver?.disconnect()
   })
 
+  const [containerSize, setContainerSize] = createSignal({ width: 0, height: 0 })
+
+
+  createEffect(() => {
+    renderGraph(props.data, containerSize())
+  })
   return (
     <div
       ref={(el) => {
         container = el
+        if (container && !resizeObserver) {
+          resizeObserver = new ResizeObserver(() => {
+            setContainerSize({ width: container?.clientWidth || 0, height: container?.clientHeight || 0 })
+          })
+          resizeObserver.observe(container)
+        }
         renderGraph(props.data)
       }}
       class="graph-container"

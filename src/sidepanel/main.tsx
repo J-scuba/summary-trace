@@ -51,7 +51,7 @@ function App() {
           }
         ],
         links: [
-          { source: 'query::ai-productivity-tools', target: 'page::notion-ai', weight: 2 },
+          { source: 'query::ai-productivity-tools', target: 'page::notion-ai', weight: 1 },
           { source: 'query::ai-productivity-tools', target: 'page::mem-ai', weight: 1 },
           { source: 'query::note-taking-apps', target: 'page::notion-ai', weight: 1 },
           { source: 'page::notion-ai', target: 'note::research-ideas', weight: 1 },
