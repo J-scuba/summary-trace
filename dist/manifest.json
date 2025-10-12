@@ -3,7 +3,16 @@
   "name": "Search Knowledge Graph",
   "version": "0.1.0",
   "description": "Visualize browser search history as a knowledge graph in the Side Panel and add paragraphs via context menu.",
-  "permissions": ["contextMenus", "storage", "sidePanel", "history"],
+  "permissions": [
+    "contextMenus",
+    "storage",
+    "sidePanel",
+    "history",
+    "tabs",
+  "scripting",
+  "webNavigation"
+  ],
+  "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js"
   },
