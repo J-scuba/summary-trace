@@ -223,21 +223,35 @@ chrome.tabs.onCreated.addListener((tab) => {
 })
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-    // if (changeInfo.status == 'complete') {
-    //     console.log("tab updated:", tabId, changeInfo, tab)
-    //     const previousSnapshot = tabState.get(tabId);
-    //     const currentSnapshot = tab ? snapshotTab(tab) : undefined
-    //     if (previousSnapshot === undefined) {
-    //         console.log('no previous tab, skipping graph update', tabState)
-    //     } else {
-    //         console.log('previous tab snapshot:', previousSnapshot)
-    //     }
-    //     ensureGraphConnection(currentSnapshot, previousSnapshot, {
-    //         transitionType: "link"
-    //     })
+    if (!tab || tabId === undefined) {
+        return
+    }
 
-    //     trackTab(tab)
-    // }
+    // If only the title changed, update the corresponding graph node's title in storage
+    console.log("tab updated:", tabId, changeInfo, tab)
+    if (typeof changeInfo.title === 'string') {
+        const normalized = normalizeUrl(tab.url)
+        if (normalized) {
+            chrome.storage.local.get({ graphNodes: [] }, (items) => {
+                if (chrome.runtime.lastError) {
+                    console.warn('Failed to read graph nodes from storage', chrome.runtime.lastError)
+                    return
+                }
+
+                const nodes: GraphNodeRecord[] = Array.isArray(items.graphNodes) ? [...items.graphNodes] : []
+                const idx = nodes.findIndex((n) => n.id === normalized)
+                if (idx >= 0) {
+                    const updated = { ...nodes[idx], title: changeInfo.title.trim() || undefined }
+                    nodes.splice(idx, 1, updated)
+                    chrome.storage.local.set({ graphNodes: nodes.slice(0, GRAPH_NODE_LIMIT) })
+                    console.log('Updated graph node title', updated)
+                }
+            })
+        }
+    }
+
+    // Always refresh the in-memory snapshot for this tab
+    trackTab(tab)
 })
 
 chrome.tabs.onRemoved.addListener((tabId) => {
