@@ -1,21 +1,27 @@
 {
   "manifest_version": 3,
-  "name": "Search Knowledge Graph",
-  "version": "0.1.0",
-  "description": "Visualize browser search history as a knowledge graph in the Side Panel and add paragraphs via context menu.",
+  "name": "Page Insights - AI Summarizer",
+  "version": "0.2.0",
+  "description": "Analyze web pages with AI to extract key insights and highlight relevant content. Uses Chrome's built-in AI APIs.",
   "permissions": [
-    "contextMenus",
     "storage",
     "sidePanel",
-    "history",
     "tabs",
-  "scripting",
-  "webNavigation"
+    "scripting",
+    "webNavigation",
+    "activeTab"
   ],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js"
   },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
   "side_panel": {
     "default_path": "index.html"
   },

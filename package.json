@@ -1,19 +1,18 @@
 {
-  "name": "search-knowledge-graph-extension",
-  "version": "0.1.0",
+  "name": "page-insights-extension",
+  "version": "0.2.0",
   "private": true,
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && cp manifest.json dist/ && cp -r public/icons dist/",
     "preview": "vite preview --port 5174"
   },
   "dependencies": {
-  "d3": "^7.9.0",
     "solid-js": "^1.7.10"
   },
   "devDependencies": {
-  "@types/chrome": "^0.0.178",
-  "vite-plugin-solid": "^2.10.0",
+    "@types/chrome": "^0.0.178",
+    "vite-plugin-solid": "^2.10.0",
     "typescript": "^5.5.2",
     "vite": "^5.0.0"
   }

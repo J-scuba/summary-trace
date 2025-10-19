@@ -1,111 +1,254 @@
 import { render } from 'solid-js/web'
-import { createSignal, onCleanup, onMount } from 'solid-js'
-import GraphView, { GraphData } from './GraphView'
+import { createSignal, onCleanup, onMount, For, Show } from 'solid-js'
 import './styles.css'
 
-type StoredGraphNode = {
-  id: string
-  url?: string
-  title?: string
-  visitCount?: number
-  lastVisited?: number
+type PageAnalysis = {
+    url: string
+    title: string
+    goal: string
+    keyPoints: KeyPoint[]
+    timestamp: number
 }
 
-type StoredGraphEdge = {
-  id?: string
-  source: string
-  target: string
-  timestamp?: number
-  weight?: number
-  transitionType?: string
+type KeyPoint = {
+    id: string
+    text: string
+    sources: ParagraphSource[]
 }
 
-type StoredGraph = {
-  graphNodes?: StoredGraphNode[]
-  graphEdges?: StoredGraphEdge[]
+type ParagraphSource = {
+    text: string
+    xpath: string
 }
 
-function transformToGraphData(stored: StoredGraph): GraphData {
-  const sourceNodes = Array.isArray(stored.graphNodes) ? stored.graphNodes : []
-  const sourceEdges = Array.isArray(stored.graphEdges) ? stored.graphEdges : []
-
-  const nodes = sourceNodes
-    .filter((node): node is StoredGraphNode & { id: string } => Boolean(node?.id))
-    .map((node) => {
-      const label = node.title?.trim() || node.url || node.id
-      return {
-        id: node.id,
-        label,
-        type: 'result' as const,
-        url: node.url,
-        timestamp: node.lastVisited
-      }
-    })
-
-  const nodeIds = new Set(nodes.map((node) => node.id))
-
-  const links = sourceEdges
-    .filter((edge) => edge?.source && edge?.target && edge.source !== edge.target)
-    .map((edge) => ({
-      source: edge.source,
-      target: edge.target,
-      weight: edge.weight ?? 1
-    }))
-    .filter((edge) => nodeIds.has(edge.source as string) && nodeIds.has(edge.target as string))
-
-  return { nodes, links }
+type AnalysisError = {
+    type: 'invalid_url' | 'extraction_failed' | 'insufficient_content' | 'ai_failed'
+    message: string
+    url?: string
+    stats?: {
+        textLength: number
+        paragraphCount: number
+    }
 }
 
 function App() {
-  const [graph, setGraph] = createSignal<GraphData>({ nodes: [], links: [] })
+    const [analysis, setAnalysis] = createSignal<PageAnalysis | null>(null)
+    const [error, setError] = createSignal<AnalysisError | null>(null)
+    const [loading, setLoading] = createSignal(true)
+    const [hoveredPointId, setHoveredPointId] = createSignal<string | null>(null)
 
-  const loadGraphFromStorage = () => {
-    if (typeof chrome === 'undefined' || !chrome.storage?.local) {
-      console.warn('chrome.storage API unavailable — running outside extension context?')
-      return
+    const loadAnalysis = () => {
+        if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+            console.warn('chrome.storage API unavailable')
+            setLoading(false)
+            return
+        }
+
+        chrome.storage.local.get(['currentPageAnalysis', 'analysisError'], (items) => {
+            if (chrome.runtime?.lastError) {
+                console.error('Failed to load analysis', chrome.runtime.lastError)
+                setLoading(false)
+                return
+            }
+
+            setAnalysis(items.currentPageAnalysis || null)
+            setError(items.analysisError || null)
+            setLoading(false)
+        })
     }
 
-    chrome.storage.local.get({ graphNodes: [], graphEdges: [] }, (items: StoredGraph) => {
-      if (chrome.runtime?.lastError) {
-        console.error('Failed to load graph from storage', chrome.runtime.lastError)
-        return
-      }
-
-      setGraph(transformToGraphData(items))
-    })
-  }
-
-  onMount(() => {
-    loadGraphFromStorage()
-
-    const handleStorageChange: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (
-      changes,
-      areaName
-    ) => {
-      if (areaName !== 'local') {
-        return
-      }
-
-      if (changes.graphNodes || changes.graphEdges) {
-        loadGraphFromStorage()
-      }
+    // Request analysis for current tab
+    const requestAnalysis = () => {
+        setLoading(true)
+        setError(null)
+        chrome.runtime.sendMessage({ type: 'ANALYZE_CURRENT_TAB' }, (response) => {
+            if (response?.success) {
+                console.log('Analysis requested')
+            }
+        })
     }
 
-    chrome.storage.onChanged.addListener(handleStorageChange)
-    onCleanup(() => {
-      chrome.storage.onChanged.removeListener(handleStorageChange)
-    })
-  })
+    // Highlight paragraphs when hovering over a key point
+    const handleKeyPointHover = (pointId: string | null) => {
+        setHoveredPointId(pointId)
 
-  return (
-    <div class="app">
-      <h2>Search Knowledge Graph</h2>
-      <GraphView data={graph()} />
-      <div class="controls">
-        <small>Right-click any selection to add a paragraph to the graph.</small>
-      </div>
-    </div>
-  )
+        if (!pointId) {
+            // Clear highlights
+            chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+                if (tabs[0]?.id) {
+                    chrome.tabs.sendMessage(tabs[0].id, {
+                        type: 'CLEAR_HIGHLIGHTS'
+                    })
+                }
+            })
+            return
+        }
+
+        const point = analysis()?.keyPoints.find(kp => kp.id === pointId)
+        if (!point?.sources) return
+
+        const xpaths = point.sources.map(s => s.xpath)
+
+        // Send message to content script to highlight
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+            if (tabs[0]?.id) {
+                chrome.tabs.sendMessage(tabs[0].id, {
+                    type: 'HIGHLIGHT_PARAGRAPHS',
+                    xpaths
+                })
+            }
+        })
+    }
+
+    onMount(() => {
+        loadAnalysis()
+
+        // Listen for storage changes
+        const handleStorageChange: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (
+            changes,
+            areaName
+        ) => {
+            if (areaName !== 'local') {
+                return
+            }
+
+            if (changes.currentPageAnalysis) {
+                setAnalysis(changes.currentPageAnalysis.newValue || null)
+                setLoading(false)
+            }
+
+            if (changes.analysisError) {
+                setError(changes.analysisError.newValue || null)
+                setLoading(false)
+            }
+        }
+
+        chrome.storage.onChanged.addListener(handleStorageChange)
+        onCleanup(() => {
+            chrome.storage.onChanged.removeListener(handleStorageChange)
+        })
+    })
+
+    return (
+        <div class="app">
+            <div class="header">
+                <h2>Page Insights</h2>
+                <button
+                    class="analyze-button"
+                    onClick={requestAnalysis}
+                    disabled={loading()}
+                >
+                    {loading() ? 'Analyzing...' : 'Analyze Page'}
+                </button>
+            </div>
+
+            <Show when={loading()}>
+                <div class="loading">
+                    <div class="spinner"></div>
+                    <p>Analyzing page...</p>
+                    <small>This may take 5-30 seconds</small>
+                </div>
+            </Show>
+
+            <Show when={!loading() && error()}>
+                <div class="error-state">
+                    <div class="error-icon">⚠️</div>
+                    <h3>Analysis Failed</h3>
+                    <p class="error-message">{error()!.message}</p>
+
+                    <Show when={error()!.type === 'insufficient_content' && error()!.stats}>
+                        <div class="error-details">
+                            <p><strong>Debug Info:</strong></p>
+                            <ul>
+                                <li>Text extracted: {error()!.stats!.textLength} characters</li>
+                                <li>Paragraphs found: {error()!.stats!.paragraphCount}</li>
+                                <li>Minimum required: 100 characters</li>
+                            </ul>
+                        </div>
+                    </Show>
+
+                    <Show when={error()!.type === 'insufficient_content'}>
+                        <div class="error-suggestions">
+                            <p><strong>Try:</strong></p>
+                            <ul>
+                                <li>Wait a few seconds for the page to fully load</li>
+                                <li>Click "Analyze Page" again</li>
+                                <li>Check browser console (F12) for detailed logs</li>
+                            </ul>
+                        </div>
+                    </Show>
+
+                    <Show when={error()!.type === 'ai_failed'}>
+                        <div class="error-suggestions">
+                            <p><strong>Check:</strong></p>
+                            <ul>
+                                <li>Chrome flags are enabled (see README)</li>
+                                <li>AI model is downloaded at chrome://components/</li>
+                                <li>Using Chrome Canary or Chrome Dev</li>
+                            </ul>
+                        </div>
+                    </Show>
+
+                    <button class="retry-button" onClick={requestAnalysis}>
+                        Try Again
+                    </button>
+                </div>
+            </Show>
+
+            <Show when={!loading() && !error() && !analysis()}>
+                <div class="empty-state">
+                    <p>No analysis available for this page.</p>
+                    <p class="hint">Click "Analyze Page" to get insights.</p>
+                </div>
+            </Show>
+
+            <Show when={!loading() && !error() && analysis()}>
+                <div class="content">
+                    <div class="page-info">
+                        <h3 class="page-title">{analysis()!.title}</h3>
+                        <a
+                            href={analysis()!.url}
+                            class="page-url"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            {analysis()!.url}
+                        </a>
+                    </div>
+
+                    <div class="goal-section">
+                        <h4>Page Goal</h4>
+                        <p class="goal-text">{analysis()!.goal}</p>
+                    </div>
+
+                    <div class="keypoints-section">
+                        <h4>Key Points</h4>
+                        <ul class="keypoints-list">
+                            <For each={analysis()!.keyPoints}>
+                                {(point) => (
+                                    <li
+                                        class="keypoint-item"
+                                        classList={{ 'hovered': hoveredPointId() === point.id }}
+                                        onMouseEnter={() => handleKeyPointHover(point.id)}
+                                        onMouseLeave={() => handleKeyPointHover(null)}
+                                    >
+                                        <div class="keypoint-text">{point.text}</div>
+                                        <div class="keypoint-sources">
+                                            {point.sources.length} source{point.sources.length !== 1 ? 's' : ''}
+                                        </div>
+                                    </li>
+                                )}
+                            </For>
+                        </ul>
+                    </div>
+
+                    <div class="hint-section">
+                        <small>Hover over key points to highlight source paragraphs on the page.</small>
+                    </div>
+                </div>
+            </Show>
+        </div>
+    )
 }
 
 render(() => <App />, document.getElementById('root')!)

@@ -1,91 +1,70 @@
-// Background service worker for context menu and message handling
+// Background service worker for page analysis with Chrome AI
 console.log('background worker loaded')
 
-chrome.runtime.onInstalled.addListener(() => {
-    chrome.contextMenus.create({
-        id: 'add-paragraph-to-graph',
-        title: 'Add paragraph to Search Knowledge Graph',
-        contexts: ['selection', 'page', 'image', 'link']
-    })
-})
-
-chrome.contextMenus.onClicked.addListener((info, tab) => {
-    if (info.menuItemId === 'add-paragraph-to-graph') {
-        const payload = {
-            text: info.selectionText || info.linkUrl || info.srcUrl || info.pageUrl || '',
-            url: info.pageUrl || tab?.url || '',
-            timestamp: Date.now()
-        }
-
-        chrome.storage.local.get({ paragraphs: [] }, (items) => {
-            const paragraphs = Array.isArray(items.paragraphs) ? items.paragraphs : []
-            paragraphs.push(payload)
-            chrome.storage.local.set({ paragraphs })
-        })
-    }
-})
-
-type TabSnapshot = {
-    id: number
-    windowId: number
-    url?: string
-    title?: string
-    active: boolean
-    incognito: boolean
-    audible?: boolean
-    discarded?: boolean
-    openerTabId?: number
-}
-
-type GraphNodeRecord = {
-    id: string
+// Types for page analysis data
+type PageAnalysis = {
     url: string
-    title?: string
-    visitCount: number
-    lastVisited: number
-    type?: 'page' | 'note'
-    noteContent?: string
-    topic?: string
+    title: string
+    goal: string
+    keyPoints: KeyPoint[]
+    timestamp: number
 }
 
-type GraphEdgeRecord = {
+type KeyPoint = {
     id: string
-    source: string
-    target: string
-    timestamp: number
-    weight: number
-    transitionType?: string
+    text: string
+    sources: ParagraphSource[]
+}
+
+type ParagraphSource = {
+    text: string
+    xpath: string
+}
+
+type PageExtractionResult = {
+    text: string
+    title: string
+    paragraphs: Array<{ text: string; xpath: string }>
 }
 
 const allowedProtocols = new Set(['http:', 'https:'])
-const tabState = new Map<number, TabSnapshot>()
-let sourceTabSnapshot: TabSnapshot | undefined
-const summarizingTabs = new Map<number, Promise<void>>()
-const GRAPH_NODE_LIMIT = 400
-const GRAPH_EDGE_LIMIT = 800
-const SUMMARY_COOLDOWN_MS = 5 * 60 * 1000
+const analyzingTabs = new Map<number, Promise<void>>()
 const MAX_CONTENT_LENGTH = 16000
-const MAX_SUMMARY_LENGTH = 4000
 
-function snapshotTab(tab: chrome.tabs.Tab): TabSnapshot {
-    return {
-        id: tab.id!,
-        windowId: tab.windowId,
-        url: tab.url,
-        title: tab.title ?? undefined,
-        active: tab.active ?? false,
-        incognito: tab.incognito,
-        audible: tab.audible ?? undefined,
-        discarded: tab.discarded ?? undefined,
-        openerTabId: tab.openerTabId ?? undefined
-    }
-}
+// {
+//   "goal": "one sentence describing the page's main purpose",
+//   "keyPoints": [
+//     {
+//       "text": "first key point",
+//       "paragraphIndices": [0, 2]
+//     },
+//     {
+//       "text": "second key point",
+//       "paragraphIndices": [1, 3, 4]
+//     }
+//   ]
+// }
 
-function trackTab(tab?: chrome.tabs.Tab) {
-    if (!tab || tab.id === undefined) {
-        return
-    }
-    tabState.set(tab.id, snapshotTab(tab))
+const ParseWebPageResponseSchema = {
+    type: 'object',
+    properties: {
+        goal: { type: 'string' },
+        keyPoints: {
+            type: 'array',
+            items: {
+                type: 'object',
+                properties: {
+                    text: { type: 'string' },
+                    paragraphIndices: {
+                        type: 'array',
+                        items: { type: 'number' }
+                    }
+                },
+                required: ['text', 'paragraphIndices']
+            }           
+        }
+    },
+    required: ['goal', 'keyPoints']
 }
 
 function normalizeUrl(raw?: string): string {
@@ -110,506 +89,399 @@ function normalizeUrl(raw?: string): string {
     }
 }
 
-function upsertNode(
-    nodes: GraphNodeRecord[],
-    url: string,
-    title: string | undefined,
-    timestamp: number,
-    incrementVisit: boolean
-): GraphNodeRecord {
-    let index = nodes.findIndex((candidate) => candidate.id === url)
-    if (index === -1) {
-        const node: GraphNodeRecord = {
-            id: url,
-            url,
-            title: title?.trim() ? title : undefined,
-            visitCount: incrementVisit ? 1 : 0,
-            lastVisited: timestamp,
-            type: 'page'
-        }
-        nodes.unshift(node)
-        return node
-    }
+// NOTE: collectPageContent() function moved to content.ts
+// It now runs in the content script context where it has access to document
 
-    const node = nodes[index]
-    if (incrementVisit) {
-        node.visitCount = (node.visitCount ?? 0) + 1
-    }
-    node.lastVisited = timestamp
-    if (title && title.trim()) {
-        node.title = title
-    }
-    if (!node.type) {
-        node.type = 'page'
-    }
+async function extractPageContent(tabId: number): Promise<PageExtractionResult | undefined> {
+    console.log(`📝 [Extraction] Requesting content from tab ${tabId} via content script`)
 
-    if (index > 0) {
-        nodes.splice(index, 1)
-        nodes.unshift(node)
-    }
-
-    return node
-}
-
-function storageGet<T = any>(defaults: T): Promise<T> {
-    return new Promise((resolve) => {
-        chrome.storage.local.get(defaults as any, (items) => {
-            if (chrome.runtime.lastError) {
-                console.warn('Storage get failed', chrome.runtime.lastError)
-                resolve(defaults)
-                return
-            }
-            resolve(items as T)
-        })
-    })
-}
-
-function storageSet(items: Record<string, unknown>): Promise<void> {
-    return new Promise((resolve) => {
-        chrome.storage.local.set(items, () => {
-            if (chrome.runtime.lastError) {
-                console.warn('Storage set failed', chrome.runtime.lastError)
-            }
-            resolve()
-        })
-    })
-}
-
-type PageExtractionResult = {
-    text: string
-    title?: string
-    description?: string
-}
-
-function collectPageSummaryPayload(): PageExtractionResult {
-    const title = document.title
-    const description =
-        document.querySelector('meta[name="description"]')?.getAttribute('content') || ''
-    const main = document.querySelector('main')
-    const rawText = (main?.textContent || document.body?.innerText || '').replace(/\s+/g, ' ')
-    const trimmed = rawText.trim().slice(0, 16000)
-
-    return {
-        text: trimmed,
-        title,
-        description
-    }
-}
-
-async function extractPageSnapshot(tabId: number): Promise<PageExtractionResult | undefined> {
-    return new Promise((resolve) => {
-        chrome.scripting.executeScript(
-            {
-                target: { tabId },
-                func: collectPageSummaryPayload
-            },
-            (results) => {
-                if (chrome.runtime.lastError) {
-                    console.warn('Failed to collect page content', chrome.runtime.lastError)
-                    resolve(undefined)
-                    return
-                }
-
-                const [injection] = results ?? []
-                resolve(injection?.result as PageExtractionResult | undefined)
-            }
-        )
-    })
-}
-
-async function generateSummaryFromContent(text: string, topic?: string): Promise<string | undefined> {
-    const trimmed = text?.trim()
-    if (!trimmed) {
-        return undefined
-    }
-
-   if (!('Summarizer' in self)) {
-       console.warn('Summarizer API not available');
-       return
-    }
-    const availability = await Summarizer.availability();
-    console.log("Summarizer availability:", availability);
-    const aiSummarizer = Summarizer
-
-    if (!aiSummarizer?.create) {
-        console.warn('Chrome Summarize API unavailable in this context')
-        return undefined
-    }
-
-    let summarizer: any
+    // First verify the tab still exists
     try {
-        summarizer = await aiSummarizer.create({ type: 'key-points', format: 'plain-text', length: 'short', monitor(m) {
-            m.addEventListener('downloadprogress', (e: any) => console.debug(`Downloaded ${e.loaded * 100}%`));}})
-        const payload: any = { text: trimmed }
-        if (topic && topic.trim()) {
-            payload.context = `Focus on information related to "${topic.trim()}".`
-        }
-        const result = await summarizer.summarize(text, {context : payload.context})
-        console.log('Summarization result:', result)
-        if (typeof result === 'string') {
-            return result.trim().slice(0, MAX_SUMMARY_LENGTH)
-        }
-        if (result?.summary) {
-            return String(result.summary).trim().slice(0, MAX_SUMMARY_LENGTH)
-        }
-        if (Array.isArray(result?.summaries)) {
-            return result.summaries.join('\n').trim().slice(0, MAX_SUMMARY_LENGTH)
+        const tab = await chrome.tabs.get(tabId)
+        console.log(`   Tab URL: ${tab.url}`)
+        console.log(`   Tab status: ${tab.status}`)
+
+        if (tab.status !== 'complete') {
+            console.warn(`⚠️  [Extraction] Tab is still loading (status: ${tab.status}), waiting...`)
+            // Wait a bit for the page to finish loading
+            await new Promise(resolve => setTimeout(resolve, 500))
         }
     } catch (error) {
-        console.warn('Summarizer invocation failed', error)
-    } finally {
-        try {
-            summarizer?.destroy?.()
-        } catch (error) {
-            console.warn('Failed to dispose summarizer', error)
+        console.error('❌ [Extraction] Tab does not exist:', tabId)
+        return undefined
+    }
+
+    // Try with retries in case content script is still initializing
+    const maxRetries = 3
+    const retryDelay = 300
+
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+        console.log(`   Attempt ${attempt}/${maxRetries}...`)
+
+        const result = await new Promise<PageExtractionResult | undefined>((resolve) => {
+            chrome.tabs.sendMessage(
+                tabId,
+                { type: 'EXTRACT_CONTENT' },
+                (response) => {
+                    if (chrome.runtime.lastError) {
+                        console.warn(`   ⚠️  Attempt ${attempt} failed:`, chrome.runtime.lastError.message)
+                        resolve(undefined)
+                        return
+                    }
+
+                    if (!response) {
+                        console.error('   ❌ Content script returned null/undefined')
+                        resolve(undefined)
+                        return
+                    }
+
+                    console.log('   ✅ Received result from content script')
+                    resolve(response as PageExtractionResult)
+                }
+            )
+        })
+
+        if (result) {
+            console.log('✅ [Extraction] Successfully received result')
+            return result
+        }
+
+        // Wait before retrying (except on last attempt)
+        if (attempt < maxRetries) {
+            console.log(`   Waiting ${retryDelay}ms before retry...`)
+            await new Promise(resolve => setTimeout(resolve, retryDelay))
         }
     }
 
+    console.error('❌ [Extraction] All retry attempts failed')
+    console.error('   Possible causes:')
+    console.error('   - Content script not loaded (chrome://, restricted page, etc.)')
+    console.error('   - Content script failed to initialize')
+    console.error('   - Page was navigated away')
+    console.error('   Try: Open PAGE console (F12) and look for "Search Compass content script loaded"')
     return undefined
 }
 
-async function upsertSummaryNote(params: {
-    pageId: string
-    pageTitle?: string
-    topic?: string
-    summary: string
-    timestamp: number
-}) {
-    const { pageId, pageTitle, topic, summary, timestamp } = params
-    const defaults = { graphNodes: [], graphEdges: [] }
-    const data = await storageGet<{ graphNodes: GraphNodeRecord[]; graphEdges: GraphEdgeRecord[] }>(
-        defaults
-    )
+// Use Chrome Prompt API to analyze page with structured output
+async function analyzePageWithAI(
+    text: string,
+    paragraphs: Array<{ text: string; xpath: string }>
+): Promise<{ goal: string; keyPoints: KeyPoint[] } | undefined> {
+    if (!text?.trim()) {
+        return undefined
+    }
 
-    const nodes: GraphNodeRecord[] = Array.isArray(data.graphNodes)
-        ? [...data.graphNodes]
-        : []
-    const edges: GraphEdgeRecord[] = Array.isArray(data.graphEdges)
-        ? [...data.graphEdges]
-        : []
+    // Check if Prompt API is available
+    const availability = await LanguageModel.availability();
+    if (!availability) {
+        console.error('❌ Chrome Prompt API not available!')
+        console.error('   To enable the Prompt API:')
+        console.error('   1. Use Chrome Canary: https://www.google.com/chrome/canary/')
+        console.error('   2. Enable flags:')
+        console.error('      - chrome://flags/#prompt-api-for-gemini-nano → Enabled')
+        console.error('      - chrome://flags/#optimization-guide-on-device-model → Enabled BypassPerfRequirement')
+        console.error('      - chrome://flags/#optimization-guide-model-execution → Enabled BypassPerfRequirement')
+        console.error('   3. Restart Chrome')
+        console.error('   4. Download model at chrome://components/ (find "Optimization Guide On Device Model")')
+        console.error('   5. Reference: https://developer.chrome.com/docs/ai/prompt-api')
+        return undefined
+    }
 
-    const pageNode = upsertNode(nodes, pageId, pageTitle, timestamp, false)
-    pageNode.type = 'page'
+    const ai = (self as any).ai
 
-    const noteUrl = `note:${pageId}`
-    const existingIndex = nodes.findIndex((node) => node.type === 'note' && node.url === noteUrl)
-    const noteTitle = topic?.trim()
-        ? `Insight: ${topic.trim()}`
-        : `Insight for ${pageTitle || pageId}`
-    const trimmedSummary = summary.trim().slice(0, MAX_SUMMARY_LENGTH)
-    let noteId: string
+    try {
+        // Check availability
+        const availability = await LanguageModel.availability()
+        console.log('🤖 Prompt API availability:', availability)
 
-    if (existingIndex >= 0) {
-        const existingNode = nodes[existingIndex]
-        noteId = existingNode.id
-        const updatedNode: GraphNodeRecord = {
-            ...existingNode,
-            title: noteTitle,
-            noteContent: trimmedSummary,
-            topic: topic?.trim() || existingNode.topic,
-            lastVisited: timestamp,
-            visitCount: existingNode.visitCount ?? 0,
-            type: 'note'
+        if (availability === 'unavailable') {
+            console.error('❌ Prompt API not available on this device')
+            console.error('   Possible reasons:')
+            console.error('   - AI model not downloaded (check chrome://components/)')
+            console.error('   - Device doesn\'t meet requirements')
+            console.error('   - Try enabling: chrome://flags/#optimization-guide-on-device-model')
+            console.error('   - Set to: "Enabled BypassPerfRequirement"')
+            return undefined
         }
-        nodes.splice(existingIndex, 1)
-        nodes.unshift(updatedNode)
 
-        const existingEdgeIndex = edges.findIndex(
-            (edge) => edge.source === pageNode.id && edge.target === noteId
-        )
-        if (existingEdgeIndex >= 0) {
-            const existingEdge = edges[existingEdgeIndex]
-            const updatedEdge: GraphEdgeRecord = {
-                ...existingEdge,
-                timestamp,
-                weight: (existingEdge.weight ?? 0) + 1,
-                transitionType: 'summary'
-            }
-            edges.splice(existingEdgeIndex, 1)
-            edges.unshift(updatedEdge)
-        } else {
-            edges.unshift({
-                id: `${pageNode.id}->${noteId}`,
-                source: pageNode.id,
-                target: noteId,
-                timestamp,
-                weight: 1,
-                transitionType: 'summary'
+        console.log('✅ Prompt API is ready!')
+
+        // Create language model session
+        const session = await LanguageModel.create({
+            systemPrompt: `You are a helpful assistant that analyzes web pages. Your task is to:
+1. Identify the main goal/purpose of the page in one clear sentence
+2. Extract 3-5 key points (most important information)
+3. For each key point, identify which paragraphs from the page support it
+
+The paragraphIndices should reference the paragraph numbers (0-indexed) that support each key point.`
+        })
+
+        // Build prompt with numbered paragraphs
+        const numberedParagraphs = paragraphs
+            .map((p, i) => `[${i}] ${p.text}`)
+            .join('\n\n')
+
+        const prompt = `Analyze this web page and extract the goal and key points.
+
+Page content (paragraphs numbered for reference):
+
+${numberedParagraphs.slice(0, 12000)}
+
+Respond with JSON only.`
+
+        const response = await session.prompt(prompt, {responseConstraint:ParseWebPageResponseSchema})
+        console.log('🤖 AI raw response:', response.substring(0, 500))
+
+        // Parse JSON response
+        let jsonMatch = response.match(/\{[\s\S]*\}/)
+        if (!jsonMatch) {
+            console.warn('❌ No JSON found in AI response')
+            return undefined
+        }
+
+        const result = JSON.parse(jsonMatch[0])
+        console.log('📊 Parsed JSON structure:', Object.keys(result))
+
+        // Handle different response formats
+        let keyPoints: KeyPoint[] = []
+
+        // Format 1: Our requested format with keyPoints array
+        if (result.keyPoints && Array.isArray(result.keyPoints)) {
+            console.log('✅ Using keyPoints format')
+            keyPoints = result.keyPoints.map((kp: any, index: number) => {
+                const sources: ParagraphSource[] = (kp.paragraphIndices || [])
+                    .filter((idx: number) => idx >= 0 && idx < paragraphs.length)
+                    .map((idx: number) => ({
+                        text: paragraphs[idx].text,
+                        xpath: paragraphs[idx].xpath
+                    }))
+
+                return {
+                    id: `kp-${index}`,
+                    text: kp.text,
+                    sources
+                }
             })
         }
-    } else {
-        noteId = `note::${timestamp.toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-        nodes.unshift({
-            id: noteId,
-            url: noteUrl,
-            title: noteTitle,
-            visitCount: 0,
-            lastVisited: timestamp,
-            type: 'note',
-            noteContent: trimmedSummary,
-            topic: topic?.trim() || undefined
-        })
-        edges.unshift({
-            id: `${pageNode.id}->${noteId}`,
-            source: pageNode.id,
-            target: noteId,
-            timestamp,
-            weight: 1,
-            transitionType: 'summary'
-        })
-    }
+        // Format 2: AI's actual format with key_points (nested structure)
+        else if (result.key_points && Array.isArray(result.key_points)) {
+            console.log('⚠️  Using key_points format (AI chose different structure)')
+            keyPoints = result.key_points.flatMap((section: any, sectionIdx: number) => {
+                const topic = section.topic || `Topic ${sectionIdx + 1}`
+                const points = section.points || []
 
-    await storageSet({
-        graphNodes: nodes.slice(0, GRAPH_NODE_LIMIT),
-        graphEdges: edges.slice(0, GRAPH_EDGE_LIMIT)
-    })
+                // Each point in the section becomes a key point
+                return points.map((point: string, pointIdx: number) => ({
+                    id: `kp-${sectionIdx}-${pointIdx}`,
+                    text: `${topic}: ${point}`,
+                    sources: [] // AI didn't provide paragraph indices, so no sources
+                }))
+            })
+        }
+        else {
+            console.error('❌ Unknown AI response format:', result)
+            return undefined
+        }
+
+        if (keyPoints.length === 0) {
+            console.warn('⚠️  AI returned 0 key points')
+            return undefined
+        }
+
+        console.log(`✅ Processed ${keyPoints.length} key points`)
+
+        await session.destroy()
+
+        return {
+            goal: result.goal || 'Unknown goal',
+            keyPoints
+        }
+    } catch (error) {
+        console.warn('AI analysis failed', error)
+        return undefined
+    }
 }
 
-async function shouldSkipSummary(pageId: string): Promise<boolean> {
-    const defaults = { graphNodes: [] }
-    const data = await storageGet<{ graphNodes: GraphNodeRecord[] }>(defaults)
-    const nodes: GraphNodeRecord[] = Array.isArray(data.graphNodes) ? data.graphNodes : []
-    const existingNote = nodes.find(
-        (node) => node.type === 'note' && node.url === `note:${pageId}`
-    )
-    if (!existingNote) {
-        return false
-    }
-    const lastVisited = existingNote.lastVisited ?? 0
-    return Date.now() - lastVisited < SUMMARY_COOLDOWN_MS
-}
+async function analyzeCurrentPage(tabId: number, url: string) {
+    console.log('🚀 [Analysis] Starting analysis for:', url)
+    console.log('   Tab ID:', tabId)
 
-async function summarizePageForGraph(
-    tabId: number,
-    currentSnapshot?: TabSnapshot,
-    previousSnapshot?: TabSnapshot
-) {
-    console.log('summarizing page for graph', { tabId, currentSnapshot, previousSnapshot })
-    if (!currentSnapshot?.url) {
-        console.warn('No URL found in current snapshot')
-        return
-    }
-    const normalizedCurrent = normalizeUrl(currentSnapshot.url)
-    if (!normalizedCurrent) {
-        console.warn('Invalid normalized URL', currentSnapshot.url)
-        return
-    }
-
-    // if (await shouldSkipSummary(normalizedCurrent)) {
-    //     return
-    // }
-
-    const extraction = await extractPageSnapshot(tabId)
-    if (!extraction?.text || extraction.text.trim().length < 120) {
-        console.warn('No text found in page snapshot')
+    // Check if URL is analyzable (not chrome://, extension://, etc.)
+    try {
+        const urlObj = new URL(url)
+        if (!allowedProtocols.has(urlObj.protocol)) {
+            console.warn('❌ [Analysis] URL protocol not allowed:', urlObj.protocol)
+            await chrome.storage.local.set({
+                currentPageAnalysis: null,
+                analysisError: {
+                    type: 'invalid_url',
+                    message: `Cannot analyze ${urlObj.protocol} pages. Only http:// and https:// pages are supported.`,
+                    url
+                }
+            })
+            return
+        }
+    } catch (e) {
+        console.warn('❌ [Analysis] Invalid URL format:', url)
+        await chrome.storage.local.set({
+            currentPageAnalysis: null,
+            analysisError: { type: 'invalid_url', message: 'Invalid URL format', url }
+        })
         return
     }
 
-    const topic = previousSnapshot?.title || previousSnapshot?.url || currentSnapshot.title || ''
-    const summary = await generateSummaryFromContent(extraction.text, topic)
-    if (!summary) {
+    const normalized = normalizeUrl(url)
+    if (!normalized) {
+        console.warn('❌ [Analysis] URL normalization failed:', url)
+        await chrome.storage.local.set({
+            currentPageAnalysis: null,
+            analysisError: { type: 'invalid_url', message: 'Could not normalize URL', url }
+        })
         return
     }
 
-    await upsertSummaryNote({
-        pageId: normalizedCurrent,
-        pageTitle: extraction.title || currentSnapshot.title || undefined,
-        topic: topic.trim() ? topic : undefined,
-        summary,
+    console.log('📥 [Analysis] Extracting page content...')
+    const extraction = await extractPageContent(tabId)
+
+    if (!extraction) {
+        console.error('❌ [Analysis] Failed to extract content - script execution failed')
+        console.error('   Possible reasons:')
+        console.error('   1. Page is on a restricted domain (chrome://, chrome-extension://, etc.)')
+        console.error('   2. Content Security Policy blocks script injection')
+        console.error('   3. Tab was closed during extraction')
+        console.error('   4. Page requires specific permissions')
+
+        await chrome.storage.local.set({
+            currentPageAnalysis: null,
+            analysisError: {
+                type: 'extraction_failed',
+                message: 'Failed to inject content extraction script. This page may have restrictions that prevent analysis. Try a different page or check the console for details.',
+                url: normalized
+            }
+        })
+        return
+    }
+
+    console.log(`📊 [Analysis] Extraction result: ${extraction.paragraphs?.length || 0} paragraphs, ${extraction.text?.length || 0} chars`)
+
+    if (!extraction.text || extraction.text.trim().length < 100) {
+        console.warn('❌ [Analysis] Insufficient content on page')
+        console.warn(`   Text length: ${extraction.text?.length || 0} chars (minimum 100)`)
+        console.warn(`   Paragraphs: ${extraction.paragraphs?.length || 0}`)
+        await chrome.storage.local.set({
+            currentPageAnalysis: null,
+            analysisError: {
+                type: 'insufficient_content',
+                message: `Insufficient content extracted (${extraction.text?.length || 0} chars, ${extraction.paragraphs?.length || 0} paragraphs). This page may have dynamic content that hasn't loaded yet, or uses an unusual structure.`,
+                url: normalized,
+                stats: {
+                    textLength: extraction.text?.length || 0,
+                    paragraphCount: extraction.paragraphs?.length || 0
+                }
+            }
+        })
+        return
+    }
+
+    console.log('🤖 [Analysis] Sending to AI for analysis...')
+    const analysis = await analyzePageWithAI(extraction.text, extraction.paragraphs)
+
+    if (!analysis) {
+        console.warn('❌ [Analysis] AI analysis failed')
+        await chrome.storage.local.set({
+            currentPageAnalysis: null,
+            analysisError: {
+                type: 'ai_failed',
+                message: 'AI analysis failed. Make sure Chrome AI is enabled and the model is downloaded.',
+                url: normalized
+            }
+        })
+        return
+    }
+
+    console.log(`✅ [Analysis] AI returned: goal + ${analysis.keyPoints.length} key points`)
+
+    const pageAnalysis: PageAnalysis = {
+        url: normalized,
+        title: extraction.title,
+        goal: analysis.goal,
+        keyPoints: analysis.keyPoints,
         timestamp: Date.now()
+    }
+
+    // Store successful analysis and clear any previous errors
+    await chrome.storage.local.set({
+        currentPageAnalysis: pageAnalysis,
+        analysisError: null
     })
+    console.log('✅ [Analysis] Complete! Analysis stored in chrome.storage')
 }
 
-function scheduleSummarization(
-    tabId: number,
-    currentSnapshot?: TabSnapshot,
-    previousSnapshot?: TabSnapshot
-) {
-    console.debug('scheduling summarization for tab', tabId)
-    if (!currentSnapshot?.id || !currentSnapshot.url) {
-        console.warn('Invalid current snapshot', currentSnapshot)
+function scheduleAnalysis(tabId: number, url: string) {
+    console.debug('Scheduling analysis for tab', tabId)
+
+    if (analyzingTabs.has(tabId)) {
+        console.warn('Analysis already in progress for tab', tabId)
         return
     }
 
-    if (summarizingTabs.has(tabId)) {
-        console.warn('Summarization already in progress for tab', tabId)
-        return
-    }
-
-    const job = summarizePageForGraph(tabId, currentSnapshot, previousSnapshot)
+    const job = analyzeCurrentPage(tabId, url)
         .catch((error) => {
-            console.warn('Page summarization failed', error)
+            console.warn('Page analysis failed', error)
         })
         .finally(() => {
-            summarizingTabs.delete(tabId)
+            analyzingTabs.delete(tabId)
         })
 
-    summarizingTabs.set(tabId, job)
+    analyzingTabs.set(tabId, job)
 }
 
-function ensureGraphConnection(
-    current?: TabSnapshot,
-    previous?: TabSnapshot,
-    context?: { transitionType?: string }
-) {
-    console.debug('ensuring graph connection', { current, previous, context })
-    const normalizedCurrent = normalizeUrl(current?.url)
-    if (!normalizedCurrent) {
-        return
-    }
+// Listen for tab navigation
+chrome.webNavigation.onCompleted.addListener((details) => {
+    console.debug('Navigation completed', details)
 
-    const normalizedPrevious = normalizeUrl(previous?.url)
-    const now = Date.now()
-
-    if (current?.id !== undefined && previous?.id !== undefined && current.id === previous.id && normalizedCurrent === normalizedPrevious) {
-        console.log('current and previous tab are the same, skipping graph update')
-        return
-    }
-
-    chrome.storage.local.get({ graphNodes: [], graphEdges: [] }, (items) => {
-        if (chrome.runtime.lastError) {
-            console.warn('Failed to read graph from storage', chrome.runtime.lastError)
-            return
-        }
-
-        const nodes: GraphNodeRecord[] = Array.isArray(items.graphNodes)
-            ? [...items.graphNodes]
-            : []
-        const edges: GraphEdgeRecord[] = Array.isArray(items.graphEdges)
-            ? [...items.graphEdges]
-            : []
-
-        const currentNode = upsertNode(nodes, normalizedCurrent, current?.title, now, true)
-
-        if (normalizedPrevious && normalizedPrevious !== normalizedCurrent) {
-            const previousNode = upsertNode(nodes, normalizedPrevious, previous?.title, now, false)
-
-            const edgeId = `${previousNode.id}->${currentNode.id}`
-            const existingIndex = edges.findIndex(
-                (edge) => edge.source === previousNode.id && edge.target === currentNode.id
-            )
-
-            if (existingIndex >= 0) {
-                const existing = edges.splice(existingIndex, 1)[0]
-                existing.timestamp = now
-                existing.weight = (existing.weight ?? 0) + 1
-                if (context?.transitionType) {
-                    existing.transitionType = context.transitionType
-                }
-                edges.unshift(existing)
-            } else {
-                edges.unshift({
-                    id: edgeId,
-                    source: previousNode.id,
-                    target: currentNode.id,
-                    timestamp: now,
-                    weight: 1,
-                    transitionType: context?.transitionType
-                })
-            }
-        }
-
-        chrome.storage.local.set({
-            graphNodes: nodes.slice(0, GRAPH_NODE_LIMIT),
-            graphEdges: edges.slice(0, GRAPH_EDGE_LIMIT)
-        })
-    })
-}
-
-chrome.tabs.query({}, (tabs) => {
-    if (chrome.runtime.lastError) {
-        console.warn('Failed to initialize tab state', chrome.runtime.lastError)
-        return
-    }
-    tabs.forEach((tab) => trackTab(tab))
-})
-
-chrome.tabs.onCreated.addListener((tab) => {
-    trackTab(tab)
-})
-
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-    if (!tab || tabId === undefined) {
-        return
-    }
-
-    // If only the title changed, update the corresponding graph node's title in storage
-    console.log("tab updated:", tabId, changeInfo, tab)
-    if (typeof changeInfo.title === 'string') {
-        const normalized = normalizeUrl(tab.url)
-        if (normalized) {
-            chrome.storage.local.get({ graphNodes: [] }, (items) => {
-                if (chrome.runtime.lastError) {
-                    console.warn('Failed to read graph nodes from storage', chrome.runtime.lastError)
-                    return
-                }
-
-                const nodes: GraphNodeRecord[] = Array.isArray(items.graphNodes) ? [...items.graphNodes] : []
-                const idx = nodes.findIndex((n) => n.id === normalized)
-                if (idx >= 0) {
-                    const updated = { ...nodes[idx], title: changeInfo.title.trim() || undefined }
-                    nodes.splice(idx, 1, updated)
-                    chrome.storage.local.set({ graphNodes: nodes.slice(0, GRAPH_NODE_LIMIT) })
-                    console.log('Updated graph node title', updated)
-                }
-            })
-        }
-    }
-
-    // Always refresh the in-memory snapshot for this tab
-    trackTab(tab)
-})
-
-chrome.tabs.onRemoved.addListener((tabId) => {
-    tabState.delete(tabId)
-})
-
-chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
-    chrome.tabs.get(details.sourceTabId, (sourceTab) => {
-        if (chrome.runtime.lastError) {
-            console.warn('Failed to read source tab info', chrome.runtime.lastError)
-            return
-        }
-
-        if (!sourceTab || sourceTab.id === undefined) {
-            return
-        }
-
-        const snapshot = snapshotTab(sourceTab)
-        sourceTabSnapshot = snapshot
-        trackTab(sourceTab)
-    })
-})
-
-chrome.webNavigation.onCommitted.addListener((details) => {
-    console.debug('navigation committed', details)
+    // Only handle main frame (not iframes)
     if (details.frameId !== 0) {
         return
     }
 
     chrome.tabs.get(details.tabId, (tab) => {
-        if (chrome.runtime.lastError) {
-            console.warn('Failed to read current tab info', chrome.runtime.lastError)
+        if (chrome.runtime.lastError || !tab?.url) {
+            console.warn('Failed to get tab info', chrome.runtime.lastError)
             return
         }
 
-        var previousSnapshot = undefined
-        if (sourceTabSnapshot != undefined) {
-            console.log("new tab created:", details.tabId, details.transitionType)
-            previousSnapshot = sourceTabSnapshot
-            sourceTabSnapshot = undefined
-        } else {
-            console.log("no new tab created, nav within same tab")
-            previousSnapshot = tabState.get(details.tabId);
-        }
-
-        const currentSnapshot = tab ? snapshotTab(tab) : undefined
-        ensureGraphConnection(currentSnapshot, previousSnapshot, {
-            transitionType: details.transitionType
-        })
-
-        trackTab(tab)
-        scheduleSummarization(details.tabId, currentSnapshot, previousSnapshot)
+        // Delay analysis to let page load and content script initialize
+        setTimeout(() => {
+            scheduleAnalysis(details.tabId, tab.url!)
+        }, 2000) // Increased from 1000ms to 2000ms to give content script time to load
     })
 })
 
+// Listen for messages from content script or side panel
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message.type === 'GET_CURRENT_ANALYSIS') {
+        chrome.storage.local.get(['currentPageAnalysis'], (items) => {
+            sendResponse(items.currentPageAnalysis)
+        })
+        return true // Keep channel open for async response
+    }
+
+    if (message.type === 'ANALYZE_CURRENT_TAB') {
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+            const tab = tabs[0]
+            if (tab?.id && tab.url) {
+                scheduleAnalysis(tab.id, tab.url)
+                sendResponse({ success: true })
+            } else {
+                sendResponse({ success: false, error: 'No active tab' })
+            }
+        })
+        return true
+    }
+})
+
+// Analyze current tab when extension loads
+chrome.runtime.onInstalled.addListener(() => {
+    console.log('Extension installed/updated')
+})
