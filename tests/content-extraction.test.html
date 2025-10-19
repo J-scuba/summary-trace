@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Content Extraction Test Suite</title>
+    <style>
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            background: #f5f5f5;
+        }
+        h1 {
+            color: #1a1a1a;
+        }
+        .test-section {
+            background: white;
+            padding: 20px;
+            margin: 20px 0;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .test-case {
+            margin: 15px 0;
+            padding: 15px;
+            border-left: 4px solid #ccc;
+            background: #f9f9f9;
+        }
+        .test-case.pass {
+            border-color: #4caf50;
+            background: #f1f8f4;
+        }
+        .test-case.fail {
+            border-color: #f44336;
+            background: #fef1f0;
+        }
+        .test-title {
+            font-weight: 600;
+            margin-bottom: 8px;
+        }
+        .test-result {
+            font-family: monospace;
+            font-size: 14px;
+            white-space: pre-wrap;
+        }
+        button {
+            padding: 10px 20px;
+            background: #1a73e8;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+            margin: 10px 5px 10px 0;
+        }
+        button:hover {
+            background: #1557b0;
+        }
+        .status {
+            display: inline-block;
+            padding: 4px 12px;
+            border-radius: 4px;
+            font-weight: 600;
+            margin-left: 10px;
+        }
+        .status.pass {
+            background: #4caf50;
+            color: white;
+        }
+        .status.fail {
+            background: #f44336;
+            color: white;
+        }
+        .status.pending {
+            background: #ff9800;
+            color: white;
+        }
+    </style>
+</head>
+<body>
+    <h1>Content Extraction Test Suite</h1>
+    <p>This page tests the content extraction functionality of the Page Insights extension.</p>
+
+    <button onclick="runAllTests()">Run All Tests</button>
+    <button onclick="clearResults()">Clear Results</button>
+
+    <div class="test-section">
+        <h2>Test Results <span id="overall-status" class="status pending">Not Run</span></h2>
+        <div id="test-results"></div>
+    </div>
+
+    <script>
+        // Copy of the collectPageContent function from background.ts
+        function collectPageContent() {
+            const title = document.title
+
+            // Helper to get XPath for an element
+            function getXPath(element) {
+                if (element.id) {
+                    return `//*[@id="${element.id}"]`
+                }
+
+                const parts = []
+                let current = element
+
+                while (current && current.nodeType === Node.ELEMENT_NODE) {
+                    let index = 1
+                    let sibling = current.previousSibling
+
+                    while (sibling) {
+                        if (sibling.nodeType === Node.ELEMENT_NODE &&
+                            sibling.nodeName === current.nodeName) {
+                            index++
+                        }
+                        sibling = sibling.previousSibling
+                    }
+
+                    const tagName = current.nodeName.toLowerCase()
+                    parts.unshift(`${tagName}[${index}]`)
+                    current = current.parentElement
+                }
+
+                return '/' + parts.join('/')
+            }
+
+            // Collect paragraphs with their XPaths
+            const paragraphs = []
+            const main = document.querySelector('main') || document.body
+
+            // Get all text-containing elements (p, div, li, td, etc.)
+            const textElements = main.querySelectorAll('p, div, li, td, article, section')
+            const seenTexts = new Set()
+
+            textElements.forEach((element) => {
+                // Get text content - try innerText first, fallback to textContent
+                let text = element.innerText || element.textContent || ''
+                text = text.trim()
+
+                // Only include substantial paragraphs (at least 50 chars) and avoid duplicates
+                if (text.length >= 50 && !seenTexts.has(text)) {
+                    seenTexts.add(text)
+                    paragraphs.push({
+                        text,
+                        xpath: getXPath(element)
+                    })
+                }
+            })
+
+            // If we didn't find enough paragraphs, try getting broader content
+            if (paragraphs.length === 0) {
+                const bodyText = document.body.innerText || document.body.textContent || ''
+                if (bodyText.trim().length > 100) {
+                    // Split into pseudo-paragraphs by line breaks
+                    const lines = bodyText.split(/\n+/).filter(line => line.trim().length >= 50)
+                    lines.slice(0, 100).forEach((line, idx) => {
+                        paragraphs.push({
+                            text: line.trim(),
+                            xpath: `/html/body[pseudo-${idx}]`
+                        })
+                    })
+                }
+            }
+
+            // Concatenate all text for AI analysis
+            const fullText = paragraphs.map(p => p.text).join(' ').slice(0, 16000)
+
+            return {
+                text: fullText,
+                title,
+                paragraphs: paragraphs.slice(0, 100)
+            }
+        }
+
+        // Test cases
+        const tests = [
+            {
+                name: "Extract Content from Current Page",
+                test: function() {
+                    const result = collectPageContent()
+                    if (!result) {
+                        return { pass: false, message: "collectPageContent returned null/undefined" }
+                    }
+                    if (!result.text || result.text.length === 0) {
+                        return { pass: false, message: "No text extracted" }
+                    }
+                    if (!Array.isArray(result.paragraphs) || result.paragraphs.length === 0) {
+                        return { pass: false, message: "No paragraphs extracted" }
+                    }
+                    return {
+                        pass: true,
+                        message: `Extracted ${result.paragraphs.length} paragraphs, ${result.text.length} chars`
+                    }
+                }
+            },
+            {
+                name: "Verify Minimum Content Threshold",
+                test: function() {
+                    const result = collectPageContent()
+                    if (result.text.length < 100) {
+                        return {
+                            pass: false,
+                            message: `Text too short: ${result.text.length} chars (minimum 100)`
+                        }
+                    }
+                    return { pass: true, message: `Content length: ${result.text.length} chars (OK)` }
+                }
+            },
+            {
+                name: "Validate XPath Generation",
+                test: function() {
+                    const result = collectPageContent()
+                    const invalidXPaths = result.paragraphs.filter(p => !p.xpath || p.xpath.length === 0)
+                    if (invalidXPaths.length > 0) {
+                        return {
+                            pass: false,
+                            message: `${invalidXPaths.length} paragraphs have invalid XPaths`
+                        }
+                    }
+                    return {
+                        pass: true,
+                        message: `All ${result.paragraphs.length} paragraphs have valid XPaths`
+                    }
+                }
+            },
+            {
+                name: "Test XPath Resolution",
+                test: function() {
+                    const result = collectPageContent()
+                    let resolvedCount = 0
+                    let failedXPaths = []
+
+                    for (const para of result.paragraphs.slice(0, 10)) { // Test first 10
+                        try {
+                            const xpath = para.xpath
+                            if (xpath.includes('[pseudo-')) {
+                                // Skip pseudo XPaths
+                                continue
+                            }
+                            const xpathResult = document.evaluate(
+                                xpath,
+                                document,
+                                null,
+                                XPathResult.FIRST_ORDERED_NODE_TYPE,
+                                null
+                            )
+                            if (xpathResult.singleNodeValue) {
+                                resolvedCount++
+                            } else {
+                                failedXPaths.push(xpath)
+                            }
+                        } catch (e) {
+                            failedXPaths.push(para.xpath)
+                        }
+                    }
+
+                    if (failedXPaths.length > 5) {
+                        return {
+                            pass: false,
+                            message: `${failedXPaths.length} XPaths failed to resolve\nExamples: ${failedXPaths.slice(0, 3).join(', ')}`
+                        }
+                    }
+                    return {
+                        pass: true,
+                        message: `${resolvedCount}/10 XPaths resolved successfully`
+                    }
+                }
+            },
+            {
+                name: "Check for Duplicate Content",
+                test: function() {
+                    const result = collectPageContent()
+                    const textSet = new Set()
+                    let duplicates = 0
+
+                    result.paragraphs.forEach(p => {
+                        if (textSet.has(p.text)) {
+                            duplicates++
+                        }
+                        textSet.add(p.text)
+                    })
+
+                    if (duplicates > 0) {
+                        return {
+                            pass: false,
+                            message: `Found ${duplicates} duplicate paragraphs`
+                        }
+                    }
+                    return { pass: true, message: "No duplicate paragraphs found" }
+                }
+            },
+            {
+                name: "Verify Paragraph Length Filter",
+                test: function() {
+                    const result = collectPageContent()
+                    const tooShort = result.paragraphs.filter(p => p.text.length < 50)
+
+                    if (tooShort.length > 0) {
+                        return {
+                            pass: false,
+                            message: `${tooShort.length} paragraphs are shorter than 50 chars`
+                        }
+                    }
+                    return {
+                        pass: true,
+                        message: `All paragraphs meet minimum length requirement`
+                    }
+                }
+            },
+            {
+                name: "Test Title Extraction",
+                test: function() {
+                    const result = collectPageContent()
+                    if (!result.title || result.title.length === 0) {
+                        return { pass: false, message: "No title extracted" }
+                    }
+                    return { pass: true, message: `Title: "${result.title}"` }
+                }
+            }
+        ]
+
+        function runAllTests() {
+            const resultsDiv = document.getElementById('test-results')
+            resultsDiv.innerHTML = ''
+
+            let passed = 0
+            let failed = 0
+
+            tests.forEach((test, index) => {
+                const testDiv = document.createElement('div')
+                testDiv.className = 'test-case'
+
+                const titleDiv = document.createElement('div')
+                titleDiv.className = 'test-title'
+                titleDiv.textContent = `Test ${index + 1}: ${test.name}`
+
+                const resultDiv = document.createElement('div')
+                resultDiv.className = 'test-result'
+
+                try {
+                    const result = test.test()
+                    if (result.pass) {
+                        testDiv.classList.add('pass')
+                        passed++
+                        resultDiv.textContent = `✓ PASS\n${result.message}`
+                    } else {
+                        testDiv.classList.add('fail')
+                        failed++
+                        resultDiv.textContent = `✗ FAIL\n${result.message}`
+                    }
+                } catch (error) {
+                    testDiv.classList.add('fail')
+                    failed++
+                    resultDiv.textContent = `✗ ERROR\n${error.message}\n${error.stack}`
+                }
+
+                testDiv.appendChild(titleDiv)
+                testDiv.appendChild(resultDiv)
+                resultsDiv.appendChild(testDiv)
+            })
+
+            // Update overall status
+            const statusSpan = document.getElementById('overall-status')
+            if (failed === 0) {
+                statusSpan.className = 'status pass'
+                statusSpan.textContent = `All ${passed} Tests Passed`
+            } else {
+                statusSpan.className = 'status fail'
+                statusSpan.textContent = `${failed} of ${tests.length} Tests Failed`
+            }
+        }
+
+        function clearResults() {
+            document.getElementById('test-results').innerHTML = ''
+            const statusSpan = document.getElementById('overall-status')
+            statusSpan.className = 'status pending'
+            statusSpan.textContent = 'Not Run'
+        }
+    </script>
+
+    <!-- Test content -->
+    <main style="display: none;">
+        <h2>Test Content Section</h2>
+        <p id="test-para-1">This is the first test paragraph with sufficient length to be included in the extraction. It contains enough text to pass the 50 character minimum requirement.</p>
+        <p id="test-para-2">This is the second test paragraph, also with sufficient length. The content extraction should capture this paragraph and generate a proper XPath for it.</p>
+        <div id="test-div-1">
+            <p>This paragraph is nested inside a div. The XPath should reflect this nested structure and still be able to locate this element correctly when resolved.</p>
+        </div>
+        <section id="test-section-1">
+            <p>This paragraph is inside a section element. Different HTML structures should all be handled correctly by the extraction logic.</p>
+        </section>
+    </main>
+</body>
+</html>
