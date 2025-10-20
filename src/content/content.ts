@@ -2,6 +2,7 @@
 
 const HIGHLIGHT_CLASS = 'search-compass-highlight'
 const HIGHLIGHT_STYLE_ID = 'search-compass-highlight-style'
+const MAX_PARAGRAPHS = 1000
 
 // Types for page extraction
 type PageExtractionResult = {
@@ -114,8 +115,8 @@ function collectPageContent(): PageExtractionResult {
         return '/' + parts.join('/')
     }
 
-    // Collect paragraphs with their XPaths
-    const paragraphs: Array<{ text: string; xpath: string }> = []
+    // Collect paragraphs with their XPaths and element references
+    const paragraphs: Array<{ text: string; xpath: string; element: Element }> = []
     const main = document.querySelector('main') || document.body
 
     console.log('📍 [Content Extraction] Target container:', main.tagName,
@@ -135,8 +136,8 @@ function collectPageContent(): PageExtractionResult {
         text = text.trim()
 
         // Debug first few elements
-        if (idx < 5) {
-            console.log(`  Element ${idx}: <${element.tagName}> ${text.length} chars: "${text.substring(0, 60)}..."`)
+        if (idx < 10) {
+            console.log(`  Element ${idx}: <${element.tagName}> ${text.length} chars: "${text}..."`)
         }
 
         if (text.length < 50) {
@@ -149,21 +150,59 @@ function collectPageContent(): PageExtractionResult {
             seenTexts.add(text)
             paragraphs.push({
                 text,
-                xpath: getXPath(element)
+                xpath: getXPath(element),
+                element
             })
         } else {
             duplicateCount++
         }
     })
 
-    console.log(`📊 [Content Extraction] Stats:
+    console.log(`📊 [Content Extraction] Stats (before filtering parents):
   - Total elements scanned: ${textElements.length}
   - Too short (< 50 chars): ${tooShortCount}
   - Duplicates filtered: ${duplicateCount}
   - Valid paragraphs: ${paragraphs.length}`)
 
+    // Filter out parent elements - remove any paragraph whose element contains another paragraph's element
+    const filteredParagraphs: Array<{ text: string; xpath: string; element: Element }> = []
+    let parentCount = 0
+
+    for (let i = 0; i < paragraphs.length; i++) {
+        const currentParagraph = paragraphs[i]
+        let isParent = false
+
+        // Check if this element contains any other element in the list
+        for (let j = 0; j < paragraphs.length; j++) {
+            if (i !== j) {
+                // Check if paragraphs[j].element is a descendant of currentParagraph.element
+                if (currentParagraph.element.contains(paragraphs[j].element) &&
+                    currentParagraph.element !== paragraphs[j].element) {
+                    isParent = true
+                    break
+                }
+            }
+        }
+
+        if (!isParent) {
+            filteredParagraphs.push(currentParagraph)
+        } else {
+            parentCount++
+        }
+    }
+
+    console.log(`🧹 [Content Extraction] Filtered out ${parentCount} parent containers`)
+    console.log(`📊 [Content Extraction] Final stats:
+  - Valid paragraphs after parent filtering: ${filteredParagraphs.length}`)
+
+    // Remove element references (only keep text and xpath)
+    const finalParagraphs = filteredParagraphs.map(p => ({
+        text: p.text,
+        xpath: p.xpath
+    }))
+
     // If we didn't find enough paragraphs, try getting broader content
-    if (paragraphs.length === 0) {
+    if (finalParagraphs.length === 0) {
         console.warn('⚠️  [Content Extraction] No paragraphs found, trying body text fallback...')
         const bodyText = document.body.innerText || document.body.textContent || ''
         console.log(`  Body text length: ${bodyText.length} chars`)
@@ -174,29 +213,29 @@ function collectPageContent(): PageExtractionResult {
             console.log(`  Found ${lines.length} lines after splitting`)
 
             lines.slice(0, 100).forEach((line, idx) => {
-                paragraphs.push({
+                finalParagraphs.push({
                     text: line.trim(),
                     xpath: `/html/body[pseudo-${idx}]`
                 })
             })
-            console.log(`  Added ${paragraphs.length} pseudo-paragraphs from body text`)
+            console.log(`  Added ${finalParagraphs.length} pseudo-paragraphs from body text`)
         } else {
             console.error('❌ [Content Extraction] Body text too short!')
         }
     }
 
     // Concatenate all text for AI analysis
-    const fullText = paragraphs.map(p => p.text).join(' ').slice(0, 16000)
+    const fullText = finalParagraphs.map(p => p.text).join(' ').slice(0, 16000)
 
     console.log(`✅ [Content Extraction] Complete:
-  - Extracted ${paragraphs.length} paragraphs
+  - Extracted ${finalParagraphs.length} paragraphs
   - Total content: ${fullText.length} chars
-  - First paragraph preview: "${paragraphs[0]?.text.substring(0, 100)}..."`)
+  - First paragraph preview: "${finalParagraphs[0]?.text.substring(0, 100)}..."`)
 
     return {
         text: fullText,
         title,
-        paragraphs: paragraphs.slice(0, 100) // Limit to 100 paragraphs
+        paragraphs: finalParagraphs.slice(0, MAX_PARAGRAPHS) // Limit to 1000 paragraphs
     }
 }
 
@@ -204,7 +243,7 @@ function collectPageContent(): PageExtractionResult {
 injectHighlightStyles()
 
 // Listen for messages from background and side panel
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     console.log('📨 [Content Script] Received message:', message)
     if (message.type === 'EXTRACT_CONTENT') {
         console.log('📨 [Content Script] Received EXTRACT_CONTENT request')

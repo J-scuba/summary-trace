@@ -66,12 +66,15 @@ This extension requires **Chrome Canary** with the **Prompt API** enabled.
 
 1. **Background Service Worker** (`src/background/background.ts`):
    - Listens for page navigation events
-   - Extracts page content with paragraph tracking (XPath)
-   - Uses Chrome Prompt API to analyze content and extract structured data (goal + key points with source paragraphs)
+   - Requests content extraction from content script
+   - Uses Chrome Prompt API with JSON schema constraint to analyze content
+   - Extracts structured data (goal + key points with source paragraph indices)
    - Stores analysis results in chrome.storage.local
 
 2. **Content Script** (`src/content/content.ts`):
    - Injected into all web pages
+   - Extracts page content with paragraph tracking (XPath)
+   - Filters out parent container elements to avoid duplicates
    - Listens for highlight messages from the side panel
    - Applies visual highlights to paragraphs using XPath selectors
    - Handles scrolling to highlighted content
@@ -86,9 +89,12 @@ This extension requires **Chrome Canary** with the **Prompt API** enabled.
 
 The extension uses Chrome's built-in Prompt API (Gemini Nano) to analyze pages:
 
+- **JSON Schema Constraint**: Uses `responseConstraint` parameter to enforce output format
 - **Structured Prompts**: Asks AI to identify the page goal and 3-5 key points
 - **Source Tracking**: AI returns paragraph indices that support each key point
 - **XPath Mapping**: Paragraph indices are mapped to XPath selectors for precise highlighting
+
+For details, see [IMPROVEMENTS-SUMMARY.md](IMPROVEMENTS-SUMMARY.md)
 
 ## Development
 

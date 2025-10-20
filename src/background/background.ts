@@ -206,14 +206,16 @@ async function analyzePageWithAI(
 
         console.log('✅ Prompt API is ready!')
 
-        // Create language model session
+        // Create language model session with JSON schema constraint
         const session = await LanguageModel.create({
-            systemPrompt: `You are a helpful assistant that analyzes web pages. Your task is to:
-1. Identify the main goal/purpose of the page in one clear sentence
-2. Extract 3-5 key points (most important information)
-3. For each key point, identify which paragraphs from the page support it
+            systemPrompt: `You are a helpful assistant that analyzes web pages.
 
-The paragraphIndices should reference the paragraph numbers (0-indexed) that support each key point.`
+Your task:
+1. Identify the main goal/purpose of the page in one clear sentence
+2. Extract 3-5 key points (the most important information from the page)
+3. For each key point, identify which numbered paragraphs support it
+
+The paragraphIndices should contain the paragraph numbers (0-indexed) that provide evidence for each key point.`
         })
 
         // Build prompt with numbered paragraphs
@@ -225,14 +227,15 @@ The paragraphIndices should reference the paragraph numbers (0-indexed) that sup
 
 Page content (paragraphs numbered for reference):
 
-${numberedParagraphs.slice(0, 12000)}
+${numberedParagraphs.slice(0, 60000)}`
 
-Respond with JSON only.`
+        console.debug(' original paragraphs:', numberedParagraphs)
 
-        const response = await session.prompt(prompt, {responseConstraint:ParseWebPageResponseSchema})
+        console.log('🤖 Sending prompt to AI (truncated):', prompt)
+        const response = await session.prompt(prompt, { responseConstraint: ParseWebPageResponseSchema })
         console.log('🤖 AI raw response:', response.substring(0, 500))
 
-        // Parse JSON response
+        // Parse JSON response (schema constraint ensures correct format)
         let jsonMatch = response.match(/\{[\s\S]*\}/)
         if (!jsonMatch) {
             console.warn('❌ No JSON found in AI response')
@@ -242,53 +245,34 @@ Respond with JSON only.`
         const result = JSON.parse(jsonMatch[0])
         console.log('📊 Parsed JSON structure:', Object.keys(result))
 
-        // Handle different response formats
-        let keyPoints: KeyPoint[] = []
-
-        // Format 1: Our requested format with keyPoints array
-        if (result.keyPoints && Array.isArray(result.keyPoints)) {
-            console.log('✅ Using keyPoints format')
-            keyPoints = result.keyPoints.map((kp: any, index: number) => {
-                const sources: ParagraphSource[] = (kp.paragraphIndices || [])
-                    .filter((idx: number) => idx >= 0 && idx < paragraphs.length)
-                    .map((idx: number) => ({
-                        text: paragraphs[idx].text,
-                        xpath: paragraphs[idx].xpath
-                    }))
-
-                return {
-                    id: `kp-${index}`,
-                    text: kp.text,
-                    sources
-                }
-            })
-        }
-        // Format 2: AI's actual format with key_points (nested structure)
-        else if (result.key_points && Array.isArray(result.key_points)) {
-            console.log('⚠️  Using key_points format (AI chose different structure)')
-            keyPoints = result.key_points.flatMap((section: any, sectionIdx: number) => {
-                const topic = section.topic || `Topic ${sectionIdx + 1}`
-                const points = section.points || []
-
-                // Each point in the section becomes a key point
-                return points.map((point: string, pointIdx: number) => ({
-                    id: `kp-${sectionIdx}-${pointIdx}`,
-                    text: `${topic}: ${point}`,
-                    sources: [] // AI didn't provide paragraph indices, so no sources
-                }))
-            })
-        }
-        else {
-            console.error('❌ Unknown AI response format:', result)
+        // Validate the response has the expected structure
+        if (!result.keyPoints || !Array.isArray(result.keyPoints)) {
+            console.error('❌ AI response missing keyPoints array:', result)
             return undefined
         }
+
+        // Map to our internal KeyPoint format with sources
+        const keyPoints: KeyPoint[] = result.keyPoints.map((kp: any, index: number) => {
+            const sources: ParagraphSource[] = (kp.paragraphIndices || [])
+                .filter((idx: number) => idx >= 0 && idx < paragraphs.length)
+                .map((idx: number) => ({
+                    text: paragraphs[idx].text,
+                    xpath: paragraphs[idx].xpath
+                }))
+
+            return {
+                id: `kp-${index}`,
+                text: kp.text,
+                sources
+            }
+        })
 
         if (keyPoints.length === 0) {
             console.warn('⚠️  AI returned 0 key points')
             return undefined
         }
 
-        console.log(`✅ Processed ${keyPoints.length} key points`)
+        console.log(`✅ Processed ${keyPoints.length} key points with sources`)
 
         await session.destroy()
 

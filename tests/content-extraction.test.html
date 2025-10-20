@@ -317,6 +317,58 @@
                     }
                     return { pass: true, message: `Title: "${result.title}"` }
                 }
+            },
+            {
+                name: "Parent Element Filtering",
+                test: function() {
+                    const result = collectPageContent()
+
+                    // Check if the parent div's combined text appears in results
+                    const parentDiv = document.getElementById('parent-container')
+                    if (!parentDiv) {
+                        return { pass: false, message: "Test parent container not found in DOM" }
+                    }
+
+                    const parentText = parentDiv.innerText || parentDiv.textContent || ''
+                    const childParagraphs = ['child-para-1', 'child-para-2', 'child-para-3']
+
+                    // Count how many child paragraphs appear in results
+                    let childCount = 0
+                    let parentFound = false
+
+                    result.paragraphs.forEach(p => {
+                        // Check if this is the parent div's text (contains all children)
+                        if (p.text.trim() === parentText.trim()) {
+                            parentFound = true
+                        }
+                        // Check if this is one of the child paragraphs
+                        childParagraphs.forEach(id => {
+                            const childElem = document.getElementById(id)
+                            if (childElem && p.text.trim() === (childElem.innerText || childElem.textContent || '').trim()) {
+                                childCount++
+                            }
+                        })
+                    })
+
+                    if (parentFound) {
+                        return {
+                            pass: false,
+                            message: `Parent container was included (should be filtered out). Found ${childCount} children.`
+                        }
+                    }
+
+                    if (childCount === 0) {
+                        return {
+                            pass: false,
+                            message: `No child paragraphs found in results (expected 3)`
+                        }
+                    }
+
+                    return {
+                        pass: true,
+                        message: `Parent filtered correctly. Found ${childCount}/3 child paragraphs.`
+                    }
+                }
             }
         ]
 
@@ -390,6 +442,13 @@
         <section id="test-section-1">
             <p>This paragraph is inside a section element. Different HTML structures should all be handled correctly by the extraction logic.</p>
         </section>
+
+        <!-- Parent filtering test structure -->
+        <div id="parent-container" class="test-parent-filter">
+            <p id="child-para-1">This is child paragraph one with sufficient content to be extracted and included in the analysis results.</p>
+            <p id="child-para-2">This is child paragraph two also with sufficient content for extraction and testing purposes here.</p>
+            <p id="child-para-3">This is child paragraph three meeting the minimum length requirement for content extraction testing.</p>
+        </div>
     </main>
 </body>
 </html>
