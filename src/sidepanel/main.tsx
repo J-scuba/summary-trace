@@ -6,6 +6,7 @@ type PageAnalysis = {
     url: string
     title: string
     goal: string
+    summary: string
     keyPoints: KeyPoint[]
     timestamp: number
 }
@@ -219,6 +220,11 @@ function App() {
                     <div class="goal-section">
                         <h4>Page Goal</h4>
                         <p class="goal-text">{analysis()!.goal}</p>
+                    </div>
+
+                    <div class="summary-section">
+                        <h4>Summary</h4>
+                        <p class="summary-text">{analysis()!.summary}</p>
                     </div>
 
                     <div class="keypoints-section">

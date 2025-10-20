@@ -6,6 +6,7 @@ type PageAnalysis = {
     url: string
     title: string
     goal: string
+    summary: string
     keyPoints: KeyPoint[]
     timestamp: number
 }
@@ -48,9 +49,17 @@ const MAX_CONTENT_LENGTH = 16000
 const ParseWebPageResponseSchema = {
     type: 'object',
     properties: {
-        goal: { type: 'string' },
+        goal: {
+            type: 'string',
+            description: 'One sentence describing the main purpose of the page, less than 20 words'
+        },
+        summary: {
+            type: 'string',
+            description: 'A streamlined simple story synthesizing all key points, less than 50 words'
+        },
         keyPoints: {
             type: 'array',
+            description: '3-5 most important points from the page',
             items: {
                 type: 'object',
                 properties: {
@@ -61,10 +70,10 @@ const ParseWebPageResponseSchema = {
                     }
                 },
                 required: ['text', 'paragraphIndices']
-            }           
+            }
         }
     },
-    required: ['goal', 'keyPoints']
+    required: ['goal', 'summary', 'keyPoints']
 }
 
 function normalizeUrl(raw?: string): string {
@@ -166,7 +175,7 @@ async function extractPageContent(tabId: number): Promise<PageExtractionResult |
 async function analyzePageWithAI(
     text: string,
     paragraphs: Array<{ text: string; xpath: string }>
-): Promise<{ goal: string; keyPoints: KeyPoint[] } | undefined> {
+): Promise<{ goal: string; summary: string; keyPoints: KeyPoint[] } | undefined> {
     if (!text?.trim()) {
         return undefined
     }
@@ -211,10 +220,12 @@ async function analyzePageWithAI(
             systemPrompt: `You are a helpful assistant that analyzes web pages.
 
 Your task:
-1. Identify the main goal/purpose of the page in one clear sentence
-2. Extract 3-5 key points (the most important information from the page)
-3. For each key point, identify which numbered paragraphs support it
+1. Identify the main goal/purpose of the page in one clear sentence (< 20 words)
+2. Synthesize all the information into a streamlined simple story (< 50 words) that gives the reader a quick understanding
+3. Extract 3-5 key points (the most important information from the page)
+4. For each key point, identify which numbered paragraphs support it
 
+The summary should be a cohesive narrative that flows naturally, not just a list.
 The paragraphIndices should contain the paragraph numbers (0-indexed) that provide evidence for each key point.`
         })
 
@@ -274,10 +285,20 @@ ${numberedParagraphs.slice(0, 60000)}`
 
         console.log(`✅ Processed ${keyPoints.length} key points with sources`)
 
+        // Validate summary
+        const summary = result.summary || ''
+        const wordCount = summary.split(' ').length
+        if (wordCount > 60) {
+            console.warn(`⚠️  AI summary is longer than expected (${wordCount} words, target: <50)`)
+        } else {
+            console.log(`📝 Summary length: ${wordCount} words`)
+        }
+
         await session.destroy()
 
         return {
             goal: result.goal || 'Unknown goal',
+            summary: summary || 'No summary available',
             keyPoints
         }
     } catch (error) {
@@ -383,12 +404,13 @@ async function analyzeCurrentPage(tabId: number, url: string) {
         return
     }
 
-    console.log(`✅ [Analysis] AI returned: goal + ${analysis.keyPoints.length} key points`)
+    console.log(`✅ [Analysis] AI returned: goal + summary + ${analysis.keyPoints.length} key points`)
 
     const pageAnalysis: PageAnalysis = {
         url: normalized,
         title: extraction.title,
         goal: analysis.goal,
+        summary: analysis.summary,
         keyPoints: analysis.keyPoints,
         timestamp: Date.now()
     }
@@ -420,27 +442,17 @@ function scheduleAnalysis(tabId: number, url: string) {
     analyzingTabs.set(tabId, job)
 }
 
-// Listen for tab navigation
-chrome.webNavigation.onCompleted.addListener((details) => {
-    console.debug('Navigation completed', details)
-
-    // Only handle main frame (not iframes)
-    if (details.frameId !== 0) {
-        return
-    }
-
-    chrome.tabs.get(details.tabId, (tab) => {
-        if (chrome.runtime.lastError || !tab?.url) {
-            console.warn('Failed to get tab info', chrome.runtime.lastError)
-            return
-        }
-
-        // Delay analysis to let page load and content script initialize
-        setTimeout(() => {
-            scheduleAnalysis(details.tabId, tab.url!)
-        }, 2000) // Increased from 1000ms to 2000ms to give content script time to load
-    })
-})
+// NOTE: Automatic analysis on navigation is disabled
+// Users must manually click "Analyze Page" button to trigger analysis
+// If you want to re-enable automatic analysis, uncomment the code below:
+//
+// chrome.webNavigation.onCompleted.addListener((details) => {
+//     if (details.frameId !== 0) return
+//     chrome.tabs.get(details.tabId, (tab) => {
+//         if (chrome.runtime.lastError || !tab?.url) return
+//         setTimeout(() => scheduleAnalysis(details.tabId, tab.url!), 2000)
+//     })
+// })
 
 // Listen for messages from content script or side panel
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {

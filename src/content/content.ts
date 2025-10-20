@@ -115,6 +115,54 @@ function collectPageContent(): PageExtractionResult {
         return '/' + parts.join('/')
     }
 
+    // Helper to check if element contains code
+    function containsCode(element: Element): boolean {
+        // Check if element itself is a code block
+        const tagName = element.tagName.toLowerCase()
+        if (tagName === 'code' || tagName === 'pre' || tagName === 'kbd' || tagName === 'samp') {
+            return true
+        }
+
+        // Check if element contains code blocks as children
+        const codeElements = element.querySelectorAll('code, pre, kbd, samp')
+        if (codeElements.length > 0) {
+            // If more than 30% of the text is in code blocks, consider it a code-heavy element
+            const totalText = (element.textContent || '').length
+            let codeText = 0
+            codeElements.forEach(code => {
+                codeText += (code.textContent || '').length
+            })
+            return (codeText / totalText) > 0.3
+        }
+
+        return false
+    }
+
+    // Helper to remove code blocks from text
+    function removeCodeFromText(text: string): string {
+        // Remove common code patterns
+        let cleaned = text
+
+        // Remove inline code (backticks) - common in markdown-style pages
+        cleaned = cleaned.replace(/`[^`]+`/g, '[code]')
+
+        // Remove code block indicators
+        cleaned = cleaned.replace(/```[\s\S]*?```/g, '[code block]')
+
+        // Remove code-like patterns (multiple lines of technical syntax)
+        // This is a heuristic - if line has lots of special chars and few words
+        const lines = cleaned.split('\n')
+        const filteredLines = lines.filter(line => {
+            const specialChars = (line.match(/[{}()\[\];:=<>]/g) || []).length
+            const words = (line.match(/[a-zA-Z]{3,}/g) || []).length
+            // Keep line if it has more words than special chars
+            return words >= specialChars || specialChars < 3
+        })
+        cleaned = filteredLines.join('\n')
+
+        return cleaned.trim()
+    }
+
     // Collect paragraphs with their XPaths and element references
     const paragraphs: Array<{ text: string; xpath: string; element: Element }> = []
     const main = document.querySelector('main') || document.body
@@ -122,22 +170,32 @@ function collectPageContent(): PageExtractionResult {
     console.log('📍 [Content Extraction] Target container:', main.tagName,
                 main.className ? `class="${main.className}"` : '(no class)')
 
-    // Get all text-containing elements
+    // Get all text-containing elements (excluding code-specific elements)
     const textElements = main.querySelectorAll('p, div, li, td, article, section, h1, h2, h3, h4, h5, h6, span')
     console.log(`🔎 [Content Extraction] Found ${textElements.length} total elements`)
 
     const seenTexts = new Set<string>()
     let tooShortCount = 0
     let duplicateCount = 0
+    let codeBlockCount = 0
 
     textElements.forEach((element, idx) => {
+        // Skip code blocks entirely
+        if (containsCode(element)) {
+            codeBlockCount++
+            return
+        }
+
         // Get text content - try innerText first (preserves visible text), fallback to textContent
         let text = (element as HTMLElement).innerText || element.textContent || ''
         text = text.trim()
 
+        // Remove any remaining code patterns from text
+        text = removeCodeFromText(text)
+
         // Debug first few elements
         if (idx < 10) {
-            console.log(`  Element ${idx}: <${element.tagName}> ${text.length} chars: "${text}..."`)
+            console.log(`  Element ${idx}: <${element.tagName}> ${text.length} chars: "${text.substring(0, 60)}..."`)
         }
 
         if (text.length < 50) {
@@ -160,6 +218,7 @@ function collectPageContent(): PageExtractionResult {
 
     console.log(`📊 [Content Extraction] Stats (before filtering parents):
   - Total elements scanned: ${textElements.length}
+  - Code blocks skipped: ${codeBlockCount}
   - Too short (< 50 chars): ${tooShortCount}
   - Duplicates filtered: ${duplicateCount}
   - Valid paragraphs: ${paragraphs.length}`)

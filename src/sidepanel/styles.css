@@ -232,6 +232,29 @@ body {
     border-radius: 4px;
 }
 
+/* Summary section */
+.summary-section {
+    margin-bottom: 24px;
+}
+
+.summary-section h4 {
+    font-size: 14px;
+    font-weight: 600;
+    color: #1a1a1a;
+    margin: 0 0 12px 0;
+}
+
+.summary-text {
+    font-size: 14px;
+    line-height: 1.7;
+    color: #444;
+    padding: 16px;
+    background: #f0f7ff;
+    border-left: 3px solid #4285f4;
+    border-radius: 4px;
+    font-style: normal;
+}
+
 /* Key points section */
 .keypoints-section {
     margin-bottom: 24px;

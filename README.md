@@ -50,25 +50,26 @@ This extension requires **Chrome Canary** with the **Prompt API** enabled.
 
 1. **Open Side Panel**: Click the extension icon to open the side panel
 
-2. **Analyze Page**: Navigate to any web page and the extension will automatically analyze it. You can also click the "Analyze Page" button to manually trigger analysis.
+2. **Analyze Page**: Click the "Analyze Page" button to analyze the current page
+   - Analysis takes 5-30 seconds depending on page complexity
+   - **Note**: Analysis is manual-only; the extension does NOT automatically analyze pages when you navigate
 
 3. **View Insights**:
    - The **Page Goal** shows the main purpose of the page in one sentence
-   - **Key Points** list the most important information from the page
+   - The **Summary** provides a cohesive narrative (< 100 words) synthesizing all key information
+   - **Key Points** list the 3-5 most important pieces of information from the page
 
 4. **Highlight Sources**: Hover your mouse over any key point to see the source paragraphs highlighted on the page
-
-5. **Navigate**: When you navigate to a new page, the side panel will automatically update with the new analysis
 
 ## How It Works
 
 ### Architecture
 
 1. **Background Service Worker** (`src/background/background.ts`):
-   - Listens for page navigation events
+   - Listens for "Analyze Page" button clicks (manual trigger only)
    - Requests content extraction from content script
    - Uses Chrome Prompt API with JSON schema constraint to analyze content
-   - Extracts structured data (goal + key points with source paragraph indices)
+   - Extracts structured data (goal + summary + key points with source paragraph indices)
    - Stores analysis results in chrome.storage.local
 
 2. **Content Script** (`src/content/content.ts`):
@@ -81,7 +82,8 @@ This extension requires **Chrome Canary** with the **Prompt API** enabled.
 
 3. **Side Panel UI** (`src/sidepanel/main.tsx`):
    - Built with SolidJS for reactive updates
-   - Displays page goal and key points
+   - "Analyze Page" button to manually trigger analysis
+   - Displays page goal, summary, and key points
    - Sends highlight requests to content script on hover
    - Automatically refreshes when storage updates
 
@@ -90,11 +92,14 @@ This extension requires **Chrome Canary** with the **Prompt API** enabled.
 The extension uses Chrome's built-in Prompt API (Gemini Nano) to analyze pages:
 
 - **JSON Schema Constraint**: Uses `responseConstraint` parameter to enforce output format
-- **Structured Prompts**: Asks AI to identify the page goal and 3-5 key points
+- **Structured Analysis**: AI identifies the page goal, synthesizes a summary, and extracts 3-5 key points
+- **Cohesive Summary**: AI creates a flowing narrative (< 100 words) connecting all key information
 - **Source Tracking**: AI returns paragraph indices that support each key point
 - **XPath Mapping**: Paragraph indices are mapped to XPath selectors for precise highlighting
 
-For details, see [IMPROVEMENTS-SUMMARY.md](IMPROVEMENTS-SUMMARY.md)
+For details, see:
+- [IMPROVEMENTS-SUMMARY.md](IMPROVEMENTS-SUMMARY.md) - Parent filtering & schema constraints
+- [SUMMARY-FEATURE.md](SUMMARY-FEATURE.md) - Streamlined story synthesis
 
 ## Development
 
