@@ -31,6 +31,7 @@ type PageExtractionResult = {
 const allowedProtocols = new Set(['http:', 'https:'])
 const analyzingTabs = new Map<number, Promise<void>>()
 const MAX_CONTENT_LENGTH = 16000
+const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000 // 2 weeks in milliseconds
 
 // {
 //   "goal": "one sentence describing the page's main purpose",
@@ -95,6 +96,77 @@ function normalizeUrl(raw?: string): string {
     } catch (error) {
         console.warn('Unable to normalize URL', raw, error)
         return ''
+    }
+}
+
+// Cache helper functions
+async function getCachedAnalysis(url: string): Promise<PageAnalysis | null> {
+    const cacheKey = `analysis_cache_${url}`
+
+    try {
+        const result = await chrome.storage.local.get(cacheKey)
+        const cached = result[cacheKey] as PageAnalysis | undefined
+
+        if (!cached) {
+            console.log('💾 [Cache] No cached analysis found for:', url)
+            return null
+        }
+
+        // Check if cache is expired (older than 2 weeks)
+        const age = Date.now() - cached.timestamp
+        if (age > CACHE_TTL_MS) {
+            console.log(`💾 [Cache] Cached analysis expired (${Math.floor(age / (24 * 60 * 60 * 1000))} days old)`)
+            // Remove expired cache
+            await chrome.storage.local.remove(cacheKey)
+            return null
+        }
+
+        const daysOld = Math.floor(age / (24 * 60 * 60 * 1000))
+        console.log(`💾 [Cache] Found cached analysis (${daysOld} days old)`)
+        return cached
+    } catch (error) {
+        console.warn('💾 [Cache] Error reading cache:', error)
+        return null
+    }
+}
+
+async function setCachedAnalysis(url: string, analysis: PageAnalysis): Promise<void> {
+    const cacheKey = `analysis_cache_${url}`
+
+    try {
+        await chrome.storage.local.set({ [cacheKey]: analysis })
+        console.log('💾 [Cache] Analysis cached for:', url)
+    } catch (error) {
+        console.warn('💾 [Cache] Error writing cache:', error)
+    }
+}
+
+async function clearExpiredCache(): Promise<void> {
+    try {
+        const allItems = await chrome.storage.local.get(null)
+
+        if (!allItems) {
+            return
+        }
+
+        const now = Date.now()
+        const keysToRemove: string[] = []
+
+        for (const [key, value] of Object.entries(allItems)) {
+            if (key.startsWith('analysis_cache_')) {
+                const cached = value as PageAnalysis
+                if (cached.timestamp && (now - cached.timestamp > CACHE_TTL_MS)) {
+                    keysToRemove.push(key)
+                }
+            }
+        }
+
+        if (keysToRemove.length > 0) {
+            await chrome.storage.local.remove(keysToRemove)
+            console.log(`💾 [Cache] Cleared ${keysToRemove.length} expired cache entries`)
+        }
+    } catch (error) {
+        console.warn('💾 [Cache] Error clearing expired cache:', error)
     }
 }
 
@@ -345,7 +417,18 @@ async function analyzeCurrentPage(tabId: number, url: string) {
         return
     }
 
-    console.log('📥 [Analysis] Extracting page content...')
+    // Check cache first
+    const cachedAnalysis = await getCachedAnalysis(normalized)
+    if (cachedAnalysis) {
+        console.log('✅ [Analysis] Using cached analysis')
+        await chrome.storage.local.set({
+            currentPageAnalysis: cachedAnalysis,
+            analysisError: null
+        })
+        return
+    }
+
+    console.log('📥 [Analysis] No cache found, extracting page content...')
     const extraction = await extractPageContent(tabId)
 
     if (!extraction) {
@@ -420,7 +503,11 @@ async function analyzeCurrentPage(tabId: number, url: string) {
         currentPageAnalysis: pageAnalysis,
         analysisError: null
     })
-    console.log('✅ [Analysis] Complete! Analysis stored in chrome.storage')
+
+    // Cache the analysis for future use
+    await setCachedAnalysis(normalized, pageAnalysis)
+
+    console.log('✅ [Analysis] Complete! Analysis stored in chrome.storage and cache')
 }
 
 function scheduleAnalysis(tabId: number, url: string) {
@@ -477,7 +564,21 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     }
 })
 
-// Analyze current tab when extension loads
-chrome.runtime.onInstalled.addListener(() => {
+// Clean up expired cache when extension loads or updates
+chrome.runtime.onInstalled.addListener(async () => {
     console.log('Extension installed/updated')
+    await clearExpiredCache()
+})
+
+// Clean up expired cache when service worker starts
+chrome.runtime.onStartup.addListener(async () => {
+    console.log('Service worker started')
+    await clearExpiredCache()
+})
+
+// Open side panel when extension icon is clicked
+chrome.action.onClicked.addListener(async (tab) => {
+    if (tab.id) {
+        await chrome.sidePanel.open({ tabId: tab.id })
+    }
 })

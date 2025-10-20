@@ -290,6 +290,18 @@ body {
     box-shadow: 0 2px 4px rgba(26, 115, 232, 0.1);
 }
 
+.keypoint-item.locked {
+    background: #fff3e0;
+    border-color: #ff9800;
+    border-width: 2px;
+    box-shadow: 0 2px 8px rgba(255, 152, 0, 0.2);
+}
+
+.keypoint-item.locked:hover {
+    background: #ffe0b2;
+    border-color: #f57c00;
+}
+
 .keypoint-text {
     font-size: 14px;
     line-height: 1.5;
@@ -297,10 +309,21 @@ body {
     margin-bottom: 6px;
 }
 
+.keypoint-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
 .keypoint-sources {
     font-size: 12px;
     color: #666;
     font-style: italic;
+}
+
+.lock-indicator {
+    font-size: 14px;
+    margin-left: 8px;
 }
 
 /* Hint section */

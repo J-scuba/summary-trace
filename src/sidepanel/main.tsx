@@ -37,6 +37,7 @@ function App() {
     const [error, setError] = createSignal<AnalysisError | null>(null)
     const [loading, setLoading] = createSignal(true)
     const [hoveredPointId, setHoveredPointId] = createSignal<string | null>(null)
+    const [lockedPointId, setLockedPointId] = createSignal<string | null>(null)
 
     const loadAnalysis = () => {
         if (typeof chrome === 'undefined' || !chrome.storage?.local) {
@@ -71,6 +72,11 @@ function App() {
 
     // Highlight paragraphs when hovering over a key point
     const handleKeyPointHover = (pointId: string | null) => {
+        // Don't update hover if a point is locked
+        if (lockedPointId()) {
+            return
+        }
+
         setHoveredPointId(pointId)
 
         if (!pointId) {
@@ -99,6 +105,42 @@ function App() {
                 })
             }
         })
+    }
+
+    // Handle key point click (lock/unlock)
+    const handleKeyPointClick = (pointId: string) => {
+        if (lockedPointId() === pointId) {
+            // Unlock - clicking same point again
+            setLockedPointId(null)
+            setHoveredPointId(null)
+            // Clear highlights
+            chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+                if (tabs[0]?.id) {
+                    chrome.tabs.sendMessage(tabs[0].id, {
+                        type: 'CLEAR_HIGHLIGHTS'
+                    })
+                }
+            })
+        } else {
+            // Lock to this point
+            setLockedPointId(pointId)
+            setHoveredPointId(pointId)
+
+            const point = analysis()?.keyPoints.find(kp => kp.id === pointId)
+            if (!point?.sources) return
+
+            const xpaths = point.sources.map(s => s.xpath)
+
+            // Highlight this point's sources
+            chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+                if (tabs[0]?.id) {
+                    chrome.tabs.sendMessage(tabs[0].id, {
+                        type: 'HIGHLIGHT_PARAGRAPHS',
+                        xpaths
+                    })
+                }
+            })
+        }
     }
 
     onMount(() => {
@@ -234,13 +276,22 @@ function App() {
                                 {(point) => (
                                     <li
                                         class="keypoint-item"
-                                        classList={{ 'hovered': hoveredPointId() === point.id }}
+                                        classList={{
+                                            'hovered': hoveredPointId() === point.id,
+                                            'locked': lockedPointId() === point.id
+                                        }}
                                         onMouseEnter={() => handleKeyPointHover(point.id)}
                                         onMouseLeave={() => handleKeyPointHover(null)}
+                                        onClick={() => handleKeyPointClick(point.id)}
                                     >
                                         <div class="keypoint-text">{point.text}</div>
-                                        <div class="keypoint-sources">
-                                            {point.sources.length} source{point.sources.length !== 1 ? 's' : ''}
+                                        <div class="keypoint-meta">
+                                            <span class="keypoint-sources">
+                                                {point.sources.length} source{point.sources.length !== 1 ? 's' : ''}
+                                            </span>
+                                            <Show when={lockedPointId() === point.id}>
+                                                <span class="lock-indicator">🔒</span>
+                                            </Show>
                                         </div>
                                     </li>
                                 )}
@@ -249,7 +300,14 @@ function App() {
                     </div>
 
                     <div class="hint-section">
-                        <small>Hover over key points to highlight source paragraphs on the page.</small>
+                        <small>
+                            <Show when={!lockedPointId()}>
+                                Hover over key points to highlight sources. Click to lock.
+                            </Show>
+                            <Show when={lockedPointId()}>
+                                Click the locked point again to unlock and enable hover.
+                            </Show>
+                        </small>
                     </div>
                 </div>
             </Show>
