@@ -308,27 +308,33 @@ function buildNumberedParagraphs(paragraphs: Array<{ text: string; xpath: string
         .join('\n\n')
 }
 
-// Step 1: Extract page goal with streaming
+// Step 1: Extract page goal with streaming (fast, minimal prompt)
 async function extractGoal(
     paragraphs: Array<{ text: string; xpath: string; tags: string[] }>,
     onChunk: (chunk: string) => void
 ): Promise<string | undefined> {
     try {
         const session = await LanguageModel.create({
-            systemPrompt: 'You are a helpful assistant that analyzes web pages to identify their main purpose.'
+            systemPrompt: 'Identify the main purpose of web pages concisely.'
         })
 
-        const numberedParagraphs = buildNumberedParagraphs(paragraphs)
-        const prompt = `Identify the main goal/purpose of this web page in one clear sentence (less than 20 words).
+        // Only use headings and first few paragraphs for speed
+        const headings = paragraphs
+            .filter(p => p.tags.some(t => ['h1', 'h2', 'h3'].includes(t)))
+            .slice(0, 5)
+            .map(p => p.text)
+            .join(' ')
 
-Instructions:
-- Pay attention to HTML tag metadata (e.g., h1, h2, h3 for headings)
-- Headings often indicate the main purpose
-- Respond with ONLY the goal sentence, no JSON or formatting
+        const firstParagraphs = paragraphs
+            .slice(0, 3)
+            .map(p => p.text)
+            .join(' ')
 
-Page content:
+        const prompt = `Main purpose in one sentence (max 20 words):
 
-${numberedParagraphs.slice(0, 60000)}`
+Headings: ${headings || 'N/A'}
+
+Content: ${firstParagraphs.slice(0, 1000)}`
 
         console.log('🤖 [Step 1/3] Streaming goal extraction...')
 
@@ -337,7 +343,7 @@ ${numberedParagraphs.slice(0, 60000)}`
 
         for await (const chunk of stream) {
             fullGoal += chunk
-            onChunk(chunk) // Send incremental updates
+            onChunk(chunk)
         }
 
         await session.destroy()
@@ -350,28 +356,33 @@ ${numberedParagraphs.slice(0, 60000)}`
     }
 }
 
-// Step 2: Extract summary with streaming
+// Step 2: Extract summary with streaming (fast, essential content only)
 async function extractSummary(
     paragraphs: Array<{ text: string; xpath: string; tags: string[] }>,
     onChunk: (chunk: string) => void
 ): Promise<string | undefined> {
     try {
         const session = await LanguageModel.create({
-            systemPrompt: 'You are a helpful assistant that creates concise summaries of web pages.'
+            systemPrompt: 'Summarize web pages in under 50 words.'
         })
 
-        const numberedParagraphs = buildNumberedParagraphs(paragraphs)
-        const prompt = `Create a streamlined summary (less than 50 words) that synthesizes the main information from this page.
+        // Use headings and first 10 paragraphs for context
+        const headings = paragraphs
+            .filter(p => p.tags.some(t => ['h1', 'h2', 'h3', 'h4'].includes(t)))
+            .slice(0, 8)
+            .map(p => p.text)
+            .join('. ')
 
-Instructions:
-- The summary should be a cohesive narrative that flows naturally, not just a list
-- Focus on the most important information
-- Pay attention to HTML tag metadata (headings often indicate main topics)
-- Respond with ONLY the summary text, no JSON or formatting
+        const mainContent = paragraphs
+            .slice(0, 10)
+            .map(p => p.text)
+            .join(' ')
 
-Page content:
+        const prompt = `Summarize in under 50 words:
 
-${numberedParagraphs.slice(0, 60000)}`
+${headings ? `Key topics: ${headings}` : ''}
+
+Content: ${mainContent.slice(0, 2000)}`
 
         console.log('🤖 [Step 2/3] Streaming summary extraction...')
 
@@ -380,7 +391,7 @@ ${numberedParagraphs.slice(0, 60000)}`
 
         for await (const chunk of stream) {
             fullSummary += chunk
-            onChunk(chunk) // Send incremental updates
+            onChunk(chunk)
         }
 
         await session.destroy()
