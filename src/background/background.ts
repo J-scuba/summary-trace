@@ -13,7 +13,9 @@ type PageAnalysis = {
 
 type KeyPoint = {
     id: string
+    title: string
     text: string
+    reasoning?: string // Debug info from AI, not shown in UI
     sources: ParagraphSource[]
 }
 
@@ -64,13 +66,24 @@ const ParseWebPageResponseSchema = {
             items: {
                 type: 'object',
                 properties: {
-                    text: { type: 'string' },
+                    title: {
+                        type: 'string',
+                        description: 'A short one-line summary title for this key point, less than 10 words'
+                    },
+                    text: {
+                        type: 'string',
+                        description: 'Detailed explanation of this key point'
+                    },
+                    reasoning: {
+                        type: 'string',
+                        description: 'Debug information: Why was this key point selected? How does it relate to the page goal? How did you reason with the referenced paragraphs to arrive at this conclusion?'
+                    },
                     paragraphIndices: {
                         type: 'array',
                         items: { type: 'number' }
                     }
                 },
-                required: ['text', 'paragraphIndices']
+                required: ['title', 'text', 'reasoning', 'paragraphIndices']
             }
         }
     },
@@ -343,9 +356,16 @@ ${numberedParagraphs.slice(0, 60000)}`
                     xpath: paragraphs[idx].xpath
                 }))
 
+            // Log reasoning for debugging
+            if (kp.reasoning) {
+                console.log(`🧠 [Debug] Key Point ${index + 1} Reasoning:`, kp.reasoning)
+            }
+
             return {
                 id: `kp-${index}`,
+                title: kp.title || 'Key Point',
                 text: kp.text,
+                reasoning: kp.reasoning, // Store but don't show in UI
                 sources
             }
         })

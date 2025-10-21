@@ -13,7 +13,9 @@ type PageAnalysis = {
 
 type KeyPoint = {
     id: string
+    title: string
     text: string
+    reasoning?: string // Debug info from AI, not displayed in UI
     sources: ParagraphSource[]
 }
 
@@ -63,6 +65,7 @@ function App() {
     const requestAnalysis = () => {
         setLoading(true)
         setError(null)
+        setAnalysis(null) // Clear current analysis to force UI update
         chrome.runtime.sendMessage({ type: 'ANALYZE_CURRENT_TAB' }, (response) => {
             if (response?.success) {
                 console.log('Analysis requested')
@@ -155,12 +158,16 @@ function App() {
                 return
             }
 
+            console.log('[SidePanel] Storage changed:', changes)
+
             if (changes.currentPageAnalysis) {
+                console.log('[SidePanel] currentPageAnalysis changed:', changes.currentPageAnalysis.newValue)
                 setAnalysis(changes.currentPageAnalysis.newValue || null)
                 setLoading(false)
             }
 
             if (changes.analysisError) {
+                console.log('[SidePanel] analysisError changed:', changes.analysisError.newValue)
                 setError(changes.analysisError.newValue || null)
                 setLoading(false)
             }
@@ -284,6 +291,7 @@ function App() {
                                         onMouseLeave={() => handleKeyPointHover(null)}
                                         onClick={() => handleKeyPointClick(point.id)}
                                     >
+                                        <div class="keypoint-title">{point.title}</div>
                                         <div class="keypoint-text">{point.text}</div>
                                         <div class="keypoint-meta">
                                             <span class="keypoint-sources">
