@@ -148,6 +148,16 @@ function App() {
     }
 
     onMount(() => {
+        // Notify background that side panel opened
+        console.log('[SidePanel] Sending SIDEPANEL_OPENED message')
+        chrome.runtime.sendMessage({ type: 'SIDEPANEL_OPENED' }, (response) => {
+            if (response?.success) {
+                console.log('[SidePanel] AI sessions created successfully')
+            } else {
+                console.warn('[SidePanel] Failed to create AI sessions:', response?.error)
+            }
+        })
+
         loadAnalysis()
 
         // Listen for storage changes
@@ -177,6 +187,16 @@ function App() {
         chrome.storage.onChanged.addListener(handleStorageChange)
         onCleanup(() => {
             chrome.storage.onChanged.removeListener(handleStorageChange)
+
+            // Notify background that side panel closed
+            console.log('[SidePanel] Sending SIDEPANEL_CLOSED message')
+            chrome.runtime.sendMessage({ type: 'SIDEPANEL_CLOSED' }, (response) => {
+                if (response?.success) {
+                    console.log('[SidePanel] AI sessions destroyed successfully')
+                } else {
+                    console.warn('[SidePanel] Failed to destroy AI sessions:', response?.error)
+                }
+            })
         })
     })
 

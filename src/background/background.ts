@@ -36,6 +36,11 @@ const analyzingTabs = new Map<number, Promise<void>>()
 const MAX_CONTENT_LENGTH = 16000
 const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000 // 2 weeks in milliseconds
 
+// Pre-created AI sessions for faster analysis
+let goalSession: any = null
+let summarySession: any = null
+let keyPointsSession: any = null
+
 // {
 //   "goal": "one sentence describing the page's main purpose",
 //   "keyPoints": [
@@ -308,15 +313,74 @@ function buildNumberedParagraphs(paragraphs: Array<{ text: string; xpath: string
         .join('\n\n')
 }
 
+// Session management functions
+async function createAISessions() {
+    console.log('🚀 [Session Management] Creating AI sessions...')
+    try {
+        // Create all three sessions in parallel
+        const [goal, summary, keyPoints] = await Promise.all([
+            LanguageModel.create({
+                systemPrompt: 'Identify the main purpose of web pages concisely.'
+            }),
+            LanguageModel.create({
+                systemPrompt: 'Summarize web pages in under 50 words.'
+            }),
+            LanguageModel.create({
+                systemPrompt: 'You are a helpful assistant that identifies key points from web pages.'
+            })
+        ])
+
+        goalSession = goal
+        summarySession = summary
+        keyPointsSession = keyPoints
+
+        console.log('✅ [Session Management] All three AI sessions created and ready')
+    } catch (error) {
+        console.error('❌ [Session Management] Failed to create sessions:', error)
+    }
+}
+
+async function resetAISessions() {
+    console.log('🔄 [Session Management] Resetting AI sessions...')
+    await destroyAISessions()
+    await createAISessions()
+}
+
+async function destroyAISessions() {
+    console.log('🗑️  [Session Management] Destroying AI sessions...')
+
+    const destroyPromises = []
+
+    if (goalSession) {
+        destroyPromises.push(goalSession.destroy())
+        goalSession = null
+    }
+
+    if (summarySession) {
+        destroyPromises.push(summarySession.destroy())
+        summarySession = null
+    }
+
+    if (keyPointsSession) {
+        destroyPromises.push(keyPointsSession.destroy())
+        keyPointsSession = null
+    }
+
+    await Promise.all(destroyPromises)
+    console.log('✅ [Session Management] All sessions destroyed')
+}
+
 // Step 1: Extract page goal with streaming (fast, minimal prompt)
 async function extractGoal(
     paragraphs: Array<{ text: string; xpath: string; tags: string[] }>,
     onChunk: (chunk: string) => void
 ): Promise<string | undefined> {
     try {
-        const session = await LanguageModel.create({
-            systemPrompt: 'Identify the main purpose of web pages concisely.'
-        })
+        // Use pre-created session if available
+        if (!goalSession) {
+            console.error('❌ Goal session not initialized')
+            return undefined
+        }
 
         // Only use headings and first few paragraphs for speed
         const headings = paragraphs
@@ -343,7 +407,7 @@ Content: ${firstParagraphs.slice(0, 1000)}`
         let firstChunkTime: number | null = null
 
         let fullGoal = ''
-        const stream = await session.promptStreaming(prompt)
+        const stream = await goalSession.promptStreaming(prompt)
 
         for await (const chunk of stream) {
             // Benchmark: Time to first chunk
@@ -356,8 +420,6 @@ Content: ${firstParagraphs.slice(0, 1000)}`
             fullGoal += chunk
             onChunk(chunk)
         }
-
-        await session.destroy()
 
         // Benchmark: Total time
         const endTime = performance.now()
@@ -378,9 +440,11 @@ async function extractSummary(
     onChunk: (chunk: string) => void
 ): Promise<string | undefined> {
     try {
-        const session = await LanguageModel.create({
-            systemPrompt: 'Summarize web pages in under 50 words.'
-        })
+        // Use pre-created session if available
+        if (!summarySession) {
+            console.error('❌ Summary session not initialized')
+            return undefined
+        }
 
         // Use headings and first 10 paragraphs for context
         const headings = paragraphs
@@ -407,7 +471,7 @@ Content: ${mainContent.slice(0, 2000)}`
         let firstChunkTime: number | null = null
 
         let fullSummary = ''
-        const stream = await session.promptStreaming(prompt)
+        const stream = await summarySession.promptStreaming(prompt)
 
         for await (const chunk of stream) {
             // Benchmark: Time to first chunk
@@ -420,8 +484,6 @@ Content: ${mainContent.slice(0, 2000)}`
             fullSummary += chunk
             onChunk(chunk)
         }
-
-        await session.destroy()
 
         // Benchmark: Total time
         const endTime = performance.now()
@@ -441,9 +503,11 @@ async function extractKeyPoints(
     paragraphs: Array<{ text: string; xpath: string; tags: string[] }>
 ): Promise<KeyPoint[] | undefined> {
     try {
-        const session = await LanguageModel.create({
-            system: 'You are a helpful assistant that identifies key points from web pages.'
-        })
+        // Use pre-created session if available
+        if (!keyPointsSession) {
+            console.error('❌ Key points session not initialized')
+            return undefined
+        }
 
         const numberedParagraphs = buildNumberedParagraphs(paragraphs)
         const prompt = `Extract 3-5 key points from this web page. For each key point, identify which numbered paragraphs support it.
@@ -464,7 +528,7 @@ ${numberedParagraphs.slice(0, 60000)}`
         // Benchmarking: Start time
         const startTime = performance.now()
 
-        const response = await session.prompt(prompt, { responseConstraint: KeyPointsSchema })
+        const response = await keyPointsSession.prompt(prompt, { responseConstraint: KeyPointsSchema })
 
         // Benchmark: Response time
         const responseTime = performance.now()
@@ -475,7 +539,6 @@ ${numberedParagraphs.slice(0, 60000)}`
         if (!jsonMatch) return undefined
 
         const result = JSON.parse(jsonMatch[0])
-        await session.destroy()
 
         if (!result.keyPoints || !Array.isArray(result.keyPoints)) {
             console.error('❌ AI response missing keyPoints array')
@@ -755,6 +818,9 @@ async function analyzeCurrentPage(tabId: number, url: string) {
     await setCachedAnalysis(normalized, pageAnalysis)
 
     console.log('✅ [Analysis] Complete! Analysis stored in chrome.storage and cache')
+
+    // Reset sessions for next analysis
+    await resetAISessions()
 }
 
 function scheduleAnalysis(tabId: number, url: string) {
@@ -806,6 +872,28 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             } else {
                 sendResponse({ success: false, error: 'No active tab' })
             }
+        })
+        return true
+    }
+
+    if (message.type === 'SIDEPANEL_OPENED') {
+        console.log('📂 [Side Panel] Opened - creating AI sessions')
+        createAISessions().then(() => {
+            sendResponse({ success: true })
+        }).catch((error) => {
+            console.error('Failed to create sessions:', error)
+            sendResponse({ success: false, error: error.message })
+        })
+        return true
+    }
+
+    if (message.type === 'SIDEPANEL_CLOSED') {
+        console.log('📁 [Side Panel] Closed - destroying AI sessions')
+        destroyAISessions().then(() => {
+            sendResponse({ success: true })
+        }).catch((error) => {
+            console.error('Failed to destroy sessions:', error)
+            sendResponse({ success: false, error: error.message })
         })
         return true
     }
