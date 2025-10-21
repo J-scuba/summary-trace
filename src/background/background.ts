@@ -326,7 +326,7 @@ ${numberedParagraphs.slice(0, 60000)}`
         }
 
         const result = JSON.parse(jsonMatch[0])
-        console.log('📊 Parsed JSON structure:', Object.keys(result))
+        console.log('📊 Parsed JSON structure:', result)
 
         // Validate the response has the expected structure
         if (!result.keyPoints || !Array.isArray(result.keyPoints)) {
@@ -421,6 +421,12 @@ async function analyzeCurrentPage(tabId: number, url: string) {
     const cachedAnalysis = await getCachedAnalysis(normalized)
     if (cachedAnalysis) {
         console.log('✅ [Analysis] Using cached analysis')
+        // Clear first to ensure storage.onChanged fires
+        await chrome.storage.local.set({
+            currentPageAnalysis: null,
+            analysisError: null
+        })
+        // Then set the cached analysis to trigger UI update
         await chrome.storage.local.set({
             currentPageAnalysis: cachedAnalysis,
             analysisError: null
