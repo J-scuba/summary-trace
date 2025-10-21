@@ -308,8 +308,11 @@ function buildNumberedParagraphs(paragraphs: Array<{ text: string; xpath: string
         .join('\n\n')
 }
 
-// Step 1: Extract page goal
-async function extractGoal(paragraphs: Array<{ text: string; xpath: string; tags: string[] }>): Promise<string | undefined> {
+// Step 1: Extract page goal with streaming
+async function extractGoal(
+    paragraphs: Array<{ text: string; xpath: string; tags: string[] }>,
+    onChunk: (chunk: string) => void
+): Promise<string | undefined> {
     try {
         const session = await LanguageModel.create({
             systemPrompt: 'You are a helpful assistant that analyzes web pages to identify their main purpose.'
@@ -321,30 +324,36 @@ async function extractGoal(paragraphs: Array<{ text: string; xpath: string; tags
 Instructions:
 - Pay attention to HTML tag metadata (e.g., h1, h2, h3 for headings)
 - Headings often indicate the main purpose
+- Respond with ONLY the goal sentence, no JSON or formatting
 
 Page content:
 
 ${numberedParagraphs.slice(0, 60000)}`
 
-        console.log('🤖 [Step 1/3] Extracting goal...')
-        const response = await session.prompt(prompt, { responseConstraint: GoalSchema })
-        const jsonMatch = response.match(/\{[\s\S]*\}/)
-        if (!jsonMatch) return undefined
+        console.log('🤖 [Step 1/3] Streaming goal extraction...')
 
-        const result = JSON.parse(jsonMatch[0])
+        let fullGoal = ''
+        const stream = await session.promptStreaming(prompt)
+
+        for await (const chunk of stream) {
+            fullGoal += chunk
+            onChunk(chunk) // Send incremental updates
+        }
+
         await session.destroy()
 
-        console.log('✅ [Step 1/3] Goal extracted:', result.goal)
-        return result.goal
+        console.log('✅ [Step 1/3] Goal extracted:', fullGoal.trim())
+        return fullGoal.trim()
     } catch (error) {
         console.error('❌ Goal extraction failed:', error)
         return undefined
     }
 }
 
-// Step 2: Extract summary (independent, can run in parallel)
+// Step 2: Extract summary with streaming
 async function extractSummary(
-    paragraphs: Array<{ text: string; xpath: string; tags: string[] }>
+    paragraphs: Array<{ text: string; xpath: string; tags: string[] }>,
+    onChunk: (chunk: string) => void
 ): Promise<string | undefined> {
     try {
         const session = await LanguageModel.create({
@@ -358,21 +367,26 @@ Instructions:
 - The summary should be a cohesive narrative that flows naturally, not just a list
 - Focus on the most important information
 - Pay attention to HTML tag metadata (headings often indicate main topics)
+- Respond with ONLY the summary text, no JSON or formatting
 
 Page content:
 
 ${numberedParagraphs.slice(0, 60000)}`
 
-        console.log('🤖 [Step 2/3] Extracting summary...')
-        const response = await session.prompt(prompt, { responseConstraint: SummarySchema })
-        const jsonMatch = response.match(/\{[\s\S]*\}/)
-        if (!jsonMatch) return undefined
+        console.log('🤖 [Step 2/3] Streaming summary extraction...')
 
-        const result = JSON.parse(jsonMatch[0])
+        let fullSummary = ''
+        const stream = await session.promptStreaming(prompt)
+
+        for await (const chunk of stream) {
+            fullSummary += chunk
+            onChunk(chunk) // Send incremental updates
+        }
+
         await session.destroy()
 
-        console.log('✅ [Step 2/3] Summary extracted:', result.summary)
-        return result.summary
+        console.log('✅ [Step 2/3] Summary extracted:', fullSummary.trim())
+        return fullSummary.trim()
     } catch (error) {
         console.error('❌ Summary extraction failed:', error)
         return undefined
@@ -591,68 +605,65 @@ async function analyzeCurrentPage(tabId: number, url: string) {
         analysisError: null
     })
 
-    console.log('🤖 [Analysis] Starting parallel analysis (3 sessions simultaneously)...')
+    console.log('🤖 [Analysis] Starting parallel analysis with streaming (3 sessions simultaneously)...')
 
-    // Kick off all three AI sessions in parallel
-    const goalPromise = extractGoal(extraction.paragraphs)
-    const summaryPromise = extractSummary(extraction.paragraphs)
-    const keyPointsPromise = extractKeyPoints(extraction.paragraphs)
-
-    // Track completion state
-    let hasError = false
-
-    // Handle goal completion
-    goalPromise.then(async (goal) => {
-        if (!goal) {
-            console.warn('❌ [Analysis] Failed to extract goal')
-            hasError = true
-            return
-        }
-        partialAnalysis.goal = goal
+    // Kick off all three AI sessions in parallel with streaming callbacks
+    const goalPromise = extractGoal(extraction.paragraphs, async (chunk) => {
+        // Stream goal chunks to UI
+        partialAnalysis.goal = partialAnalysis.goal ? partialAnalysis.goal + chunk : chunk
         await chrome.storage.local.set({
             currentPageAnalysis: { ...partialAnalysis },
             analysisError: null
         })
-        console.log('📤 [Analysis] Goal sent to UI')
+    })
+
+    const summaryPromise = extractSummary(extraction.paragraphs, async (chunk) => {
+        // Stream summary chunks to UI
+        partialAnalysis.summary = partialAnalysis.summary ? partialAnalysis.summary + chunk : chunk
+        await chrome.storage.local.set({
+            currentPageAnalysis: { ...partialAnalysis },
+            analysisError: null
+        })
+    })
+
+    const keyPointsPromise = extractKeyPoints(extraction.paragraphs)
+
+    // Handle goal completion
+    goalPromise.then((goal) => {
+        if (!goal) {
+            console.warn('❌ [Analysis] Failed to extract goal')
+            return
+        }
+        console.log('✅ [Analysis] Goal streaming complete')
     }).catch((error) => {
         console.error('❌ [Analysis] Goal extraction error:', error)
-        hasError = true
     })
 
     // Handle summary completion
-    summaryPromise.then(async (summary) => {
+    summaryPromise.then((summary) => {
         if (!summary) {
             console.warn('❌ [Analysis] Failed to extract summary')
-            hasError = true
             return
         }
-        partialAnalysis.summary = summary
-        await chrome.storage.local.set({
-            currentPageAnalysis: { ...partialAnalysis },
-            analysisError: null
-        })
-        console.log('📤 [Analysis] Summary sent to UI')
+        console.log('✅ [Analysis] Summary streaming complete')
     }).catch((error) => {
         console.error('❌ [Analysis] Summary extraction error:', error)
-        hasError = true
     })
 
     // Handle key points completion
-    keyPointsPromise.then(async (keyPoints) => {
+    keyPointsPromise.then((keyPoints) => {
         if (!keyPoints || keyPoints.length === 0) {
             console.warn('❌ [Analysis] Failed to extract key points')
-            hasError = true
             return
         }
         partialAnalysis.keyPoints = keyPoints
-        await chrome.storage.local.set({
+        chrome.storage.local.set({
             currentPageAnalysis: { ...partialAnalysis },
             analysisError: null
         })
-        console.log(`📤 [Analysis] Key points sent to UI (${keyPoints.length} points)`)
+        console.log(`✅ [Analysis] Key points sent to UI (${keyPoints.length} points)`)
     }).catch((error) => {
         console.error('❌ [Analysis] Key points extraction error:', error)
-        hasError = true
     })
 
     // Wait for all three to complete
