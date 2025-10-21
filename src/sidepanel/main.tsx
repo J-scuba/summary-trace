@@ -5,10 +5,11 @@ import './styles.css'
 type PageAnalysis = {
     url: string
     title: string
-    goal: string
-    summary: string
-    keyPoints: KeyPoint[]
+    goal?: string // Optional to support progressive loading
+    summary?: string // Optional to support progressive loading
+    keyPoints?: KeyPoint[] // Optional to support progressive loading
     timestamp: number
+    isComplete?: boolean // Track if all analysis is done
 }
 
 type KeyPoint = {
@@ -266,46 +267,73 @@ function App() {
                         </a>
                     </div>
 
-                    <div class="goal-section">
-                        <h4>Page Goal</h4>
-                        <p class="goal-text">{analysis()!.goal}</p>
-                    </div>
+                    <Show when={analysis()!.goal}>
+                        <div class="goal-section">
+                            <h4>Page Goal</h4>
+                            <p class="goal-text">{analysis()!.goal}</p>
+                        </div>
+                    </Show>
 
-                    <div class="summary-section">
-                        <h4>Summary</h4>
-                        <p class="summary-text">{analysis()!.summary}</p>
-                    </div>
+                    <Show when={!analysis()!.goal}>
+                        <div class="loading">
+                            <div class="spinner"></div>
+                            <p>Extracting page goal...</p>
+                        </div>
+                    </Show>
 
-                    <div class="keypoints-section">
-                        <h4>Key Points</h4>
-                        <ul class="keypoints-list">
-                            <For each={analysis()!.keyPoints}>
-                                {(point) => (
-                                    <li
-                                        class="keypoint-item"
-                                        classList={{
-                                            'hovered': hoveredPointId() === point.id,
-                                            'locked': lockedPointId() === point.id
-                                        }}
-                                        onMouseEnter={() => handleKeyPointHover(point.id)}
-                                        onMouseLeave={() => handleKeyPointHover(null)}
-                                        onClick={() => handleKeyPointClick(point.id)}
-                                    >
-                                        <div class="keypoint-title">{point.title}</div>
-                                        <div class="keypoint-text">{point.text}</div>
-                                        <div class="keypoint-meta">
-                                            <span class="keypoint-sources">
-                                                {point.sources.length} source{point.sources.length !== 1 ? 's' : ''}
-                                            </span>
-                                            <Show when={lockedPointId() === point.id}>
-                                                <span class="lock-indicator">🔒</span>
-                                            </Show>
-                                        </div>
-                                    </li>
-                                )}
-                            </For>
-                        </ul>
-                    </div>
+                    <Show when={analysis()!.summary}>
+                        <div class="summary-section">
+                            <h4>Summary</h4>
+                            <p class="summary-text">{analysis()!.summary}</p>
+                        </div>
+                    </Show>
+
+                    <Show when={analysis()!.goal && !analysis()!.summary}>
+                        <div class="loading">
+                            <div class="spinner"></div>
+                            <p>Generating summary...</p>
+                        </div>
+                    </Show>
+
+                    <Show when={analysis()!.keyPoints && analysis()!.keyPoints.length > 0}>
+                        <div class="keypoints-section">
+                            <h4>Key Points</h4>
+                            <ul class="keypoints-list">
+                                <For each={analysis()!.keyPoints}>
+                                    {(point) => (
+                                        <li
+                                            class="keypoint-item"
+                                            classList={{
+                                                'hovered': hoveredPointId() === point.id,
+                                                'locked': lockedPointId() === point.id
+                                            }}
+                                            onMouseEnter={() => handleKeyPointHover(point.id)}
+                                            onMouseLeave={() => handleKeyPointHover(null)}
+                                            onClick={() => handleKeyPointClick(point.id)}
+                                        >
+                                            <div class="keypoint-title">{point.title}</div>
+                                            <div class="keypoint-text">{point.text}</div>
+                                            <div class="keypoint-meta">
+                                                <span class="keypoint-sources">
+                                                    {point.sources.length} source{point.sources.length !== 1 ? 's' : ''}
+                                                </span>
+                                                <Show when={lockedPointId() === point.id}>
+                                                    <span class="lock-indicator">🔒</span>
+                                                </Show>
+                                            </div>
+                                        </li>
+                                    )}
+                                </For>
+                            </ul>
+                        </div>
+                    </Show>
+
+                    <Show when={analysis()!.summary && (!analysis()!.keyPoints || analysis()!.keyPoints.length === 0)}>
+                        <div class="loading">
+                            <div class="spinner"></div>
+                            <p>Extracting key points...</p>
+                        </div>
+                    </Show>
 
                     <div class="hint-section">
                         <small>

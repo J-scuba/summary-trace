@@ -5,10 +5,11 @@ console.log('background worker loaded')
 type PageAnalysis = {
     url: string
     title: string
-    goal: string
-    summary: string
-    keyPoints: KeyPoint[]
+    goal?: string // Optional to support progressive loading
+    summary?: string // Optional to support progressive loading
+    keyPoints?: KeyPoint[] // Optional to support progressive loading
     timestamp: number
+    isComplete?: boolean // Track if all analysis is done
 }
 
 type KeyPoint = {
@@ -49,17 +50,34 @@ const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000 // 2 weeks in milliseconds
 //   ]
 // }
 
-const ParseWebPageResponseSchema = {
+// Schema for extracting page goal only
+const GoalSchema = {
     type: 'object',
     properties: {
         goal: {
             type: 'string',
             description: 'One sentence describing the main purpose of the page, less than 20 words'
-        },
+        }
+    },
+    required: ['goal']
+}
+
+// Schema for extracting summary based on goal
+const SummarySchema = {
+    type: 'object',
+    properties: {
         summary: {
             type: 'string',
             description: 'A streamlined simple story synthesizing all key points, less than 50 words'
-        },
+        }
+    },
+    required: ['summary']
+}
+
+// Schema for extracting key points
+const KeyPointsSchema = {
+    type: 'object',
+    properties: {
         keyPoints: {
             type: 'array',
             description: '3-5 most important points from the page',
@@ -87,7 +105,7 @@ const ParseWebPageResponseSchema = {
             }
         }
     },
-    required: ['goal', 'summary', 'keyPoints']
+    required: ['keyPoints']
 }
 
 function normalizeUrl(raw?: string): string {
@@ -256,103 +274,144 @@ async function extractPageContent(tabId: number): Promise<PageExtractionResult |
     return undefined
 }
 
-// Use Chrome Prompt API to analyze page with structured output
-async function analyzePageWithAI(
-    text: string,
-    paragraphs: Array<{ text: string; xpath: string; tags: string[] }>
-): Promise<{ goal: string; summary: string; keyPoints: KeyPoint[] } | undefined> {
-    if (!text?.trim()) {
-        return undefined
-    }
-
-    // Check if Prompt API is available
-    const availability = await LanguageModel.availability();
-    if (!availability) {
-        console.error('❌ Chrome Prompt API not available!')
-        console.error('   To enable the Prompt API:')
-        console.error('   1. Use Chrome Canary: https://www.google.com/chrome/canary/')
-        console.error('   2. Enable flags:')
-        console.error('      - chrome://flags/#prompt-api-for-gemini-nano → Enabled')
-        console.error('      - chrome://flags/#optimization-guide-on-device-model → Enabled BypassPerfRequirement')
-        console.error('      - chrome://flags/#optimization-guide-model-execution → Enabled BypassPerfRequirement')
-        console.error('   3. Restart Chrome')
-        console.error('   4. Download model at chrome://components/ (find "Optimization Guide On Device Model")')
-        console.error('   5. Reference: https://developer.chrome.com/docs/ai/prompt-api')
-        return undefined
-    }
-
-    const ai = (self as any).ai
-
+// Helper to check AI availability
+async function checkAIAvailability(): Promise<boolean> {
     try {
-        // Check availability
-        const availability = await LanguageModel.availability()
+        const availability = LanguageModel.availability()
         console.log('🤖 Prompt API availability:', availability)
 
-        if (availability === 'unavailable') {
+        if (availability === 'unavailable' || !availability) {
             console.error('❌ Prompt API not available on this device')
             console.error('   Possible reasons:')
             console.error('   - AI model not downloaded (check chrome://components/)')
             console.error('   - Device doesn\'t meet requirements')
             console.error('   - Try enabling: chrome://flags/#optimization-guide-on-device-model')
             console.error('   - Set to: "Enabled BypassPerfRequirement"')
-            return undefined
+            return false
         }
 
         console.log('✅ Prompt API is ready!')
+        return true
+    } catch (error) {
+        console.error('❌ Error checking AI availability:', error)
+        return false
+    }
+}
 
-        // Create language model session with JSON schema constraint
+// Helper to build numbered paragraphs string
+function buildNumberedParagraphs(paragraphs: Array<{ text: string; xpath: string; tags: string[] }>): string {
+    return paragraphs
+        .map((p, i) => {
+            const tagInfo = p.tags.length > 0 ? ` [tags: ${p.tags.join(', ')}]` : ''
+            return `[${i}]${tagInfo} ${p.text}`
+        })
+        .join('\n\n')
+}
+
+// Step 1: Extract page goal
+async function extractGoal(paragraphs: Array<{ text: string; xpath: string; tags: string[] }>): Promise<string | undefined> {
+    try {
         const session = await LanguageModel.create({
-            systemPrompt: `You are a helpful assistant that analyzes web pages.
-
-Your task:
-1. Identify the main goal/purpose of the page in one clear sentence (< 20 words)
-2. Synthesize all the information into a streamlined simple story (< 50 words) that gives the reader a quick understanding
-3. Extract 3-5 key points (the most important information from the page)
-4. For each key point, identify which numbered paragraphs support it
-
-The summary should be a cohesive narrative that flows naturally, not just a list.
-The paragraphIndices should contain the paragraph numbers (0-indexed) that provide evidence for each key point.`
+            systemPrompt: 'You are a helpful assistant that analyzes web pages to identify their main purpose.'
         })
 
-        // Build prompt with numbered paragraphs and tag metadata
-        const numberedParagraphs = paragraphs
-            .map((p, i) => {
-                const tagInfo = p.tags.length > 0 ? ` [tags: ${p.tags.join(', ')}]` : ''
-                return `[${i}]${tagInfo} ${p.text}`
-            })
-            .join('\n\n')
-
-        const prompt = `Analyze this web page and extract the goal and key points.
+        const numberedParagraphs = buildNumberedParagraphs(paragraphs)
+        const prompt = `Identify the main goal/purpose of this web page in one clear sentence (less than 20 words).
 
 Instructions:
-- Pay attention to HTML tag metadata (e.g., h1, h2, h3 for headings; contains-strong for emphasized text)
-- Headings (h1-h6) often indicate important topics and should be prioritized
-- Content with 'contains-strong' or 'contains-emphasis' may indicate key information
-- Use the tag information to help determine which paragraphs are most important
+- Pay attention to HTML tag metadata (e.g., h1, h2, h3 for headings)
+- Headings often indicate the main purpose
 
-Page content (paragraphs numbered for reference with HTML tag metadata):
+Page content:
 
 ${numberedParagraphs.slice(0, 60000)}`
 
-        console.debug(' original paragraphs:', numberedParagraphs)
-
-        console.log('🤖 Sending prompt to AI (truncated):', prompt)
-        const response = await session.prompt(prompt, { responseConstraint: ParseWebPageResponseSchema })
-        console.log('🤖 AI raw response:', response.substring(0, 500))
-
-        // Parse JSON response (schema constraint ensures correct format)
-        let jsonMatch = response.match(/\{[\s\S]*\}/)
-        if (!jsonMatch) {
-            console.warn('❌ No JSON found in AI response')
-            return undefined
-        }
+        console.log('🤖 [Step 1/3] Extracting goal...')
+        const response = await session.prompt(prompt, { responseConstraint: GoalSchema })
+        const jsonMatch = response.match(/\{[\s\S]*\}/)
+        if (!jsonMatch) return undefined
 
         const result = JSON.parse(jsonMatch[0])
-        console.log('📊 Parsed JSON structure:', result)
+        await session.destroy()
 
-        // Validate the response has the expected structure
+        console.log('✅ [Step 1/3] Goal extracted:', result.goal)
+        return result.goal
+    } catch (error) {
+        console.error('❌ Goal extraction failed:', error)
+        return undefined
+    }
+}
+
+// Step 2: Extract summary (independent, can run in parallel)
+async function extractSummary(
+    paragraphs: Array<{ text: string; xpath: string; tags: string[] }>
+): Promise<string | undefined> {
+    try {
+        const session = await LanguageModel.create({
+            systemPrompt: 'You are a helpful assistant that creates concise summaries of web pages.'
+        })
+
+        const numberedParagraphs = buildNumberedParagraphs(paragraphs)
+        const prompt = `Create a streamlined summary (less than 50 words) that synthesizes the main information from this page.
+
+Instructions:
+- The summary should be a cohesive narrative that flows naturally, not just a list
+- Focus on the most important information
+- Pay attention to HTML tag metadata (headings often indicate main topics)
+
+Page content:
+
+${numberedParagraphs.slice(0, 60000)}`
+
+        console.log('🤖 [Step 2/3] Extracting summary...')
+        const response = await session.prompt(prompt, { responseConstraint: SummarySchema })
+        const jsonMatch = response.match(/\{[\s\S]*\}/)
+        if (!jsonMatch) return undefined
+
+        const result = JSON.parse(jsonMatch[0])
+        await session.destroy()
+
+        console.log('✅ [Step 2/3] Summary extracted:', result.summary)
+        return result.summary
+    } catch (error) {
+        console.error('❌ Summary extraction failed:', error)
+        return undefined
+    }
+}
+
+// Step 3: Extract key points with sources (independent, can run in parallel)
+async function extractKeyPoints(
+    paragraphs: Array<{ text: string; xpath: string; tags: string[] }>
+): Promise<KeyPoint[] | undefined> {
+    try {
+        const session = await LanguageModel.create({
+            system: 'You are a helpful assistant that identifies key points from web pages.'
+        })
+
+        const numberedParagraphs = buildNumberedParagraphs(paragraphs)
+        const prompt = `Extract 3-5 key points from this web page. For each key point, identify which numbered paragraphs support it.
+
+Instructions:
+- Pay attention to HTML tag metadata (headings, emphasized text)
+- Headings (h1-h6) often indicate important topics
+- Each key point needs: title, detailed text, reasoning, and paragraphIndices
+- The paragraphIndices should contain paragraph numbers (0-indexed) that provide evidence
+- Focus on the most important and distinctive information
+
+Page content:
+
+${numberedParagraphs.slice(0, 60000)}`
+
+        console.log('🤖 [Step 3/3] Extracting key points...')
+        const response = await session.prompt(prompt, { responseConstraint: KeyPointsSchema })
+        const jsonMatch = response.match(/\{[\s\S]*\}/)
+        if (!jsonMatch) return undefined
+
+        const result = JSON.parse(jsonMatch[0])
+        await session.destroy()
+
         if (!result.keyPoints || !Array.isArray(result.keyPoints)) {
-            console.error('❌ AI response missing keyPoints array:', result)
+            console.error('❌ AI response missing keyPoints array')
             return undefined
         }
 
@@ -379,46 +438,25 @@ ${numberedParagraphs.slice(0, 60000)}`
                 id: `kp-${index}`,
                 title: kp.title || 'Key Point',
                 text: kp.text,
-                reasoning: kp.reasoning, // Store but don't show in UI
+                reasoning: kp.reasoning,
                 sources,
-                _sortIndex: smallestIndex // Temporary field for sorting
+                _sortIndex: smallestIndex
             }
         })
-
-        if (keyPoints.length === 0) {
-            console.warn('⚠️  AI returned 0 key points')
-            return undefined
-        }
 
         // Sort key points by their smallest referenced paragraph index (reading order)
         keyPoints.sort((a, b) => (a._sortIndex || 0) - (b._sortIndex || 0))
 
-        // Re-assign IDs after sorting to maintain sequential numbering
+        // Re-assign IDs after sorting
         keyPoints.forEach((kp, idx) => {
             kp.id = `kp-${idx}`
-            delete (kp as any)._sortIndex // Remove temporary sorting field
+            delete (kp as any)._sortIndex
         })
 
-        console.log(`✅ Processed ${keyPoints.length} key points with sources (sorted by reading order)`)
-
-        // Validate summary
-        const summary = result.summary || ''
-        const wordCount = summary.split(' ').length
-        if (wordCount > 60) {
-            console.warn(`⚠️  AI summary is longer than expected (${wordCount} words, target: <50)`)
-        } else {
-            console.log(`📝 Summary length: ${wordCount} words`)
-        }
-
-        await session.destroy()
-
-        return {
-            goal: result.goal || 'Unknown goal',
-            summary: summary || 'No summary available',
-            keyPoints
-        }
+        console.log(`✅ [Step 3/3] Extracted ${keyPoints.length} key points (sorted by reading order)`)
+        return keyPoints
     } catch (error) {
-        console.warn('AI analysis failed', error)
+        console.error('❌ Key points extraction failed:', error)
         return undefined
     }
 }
@@ -521,11 +559,10 @@ async function analyzeCurrentPage(tabId: number, url: string) {
         return
     }
 
-    console.log('🤖 [Analysis] Sending to AI for analysis...')
-    const analysis = await analyzePageWithAI(extraction.text, extraction.paragraphs)
-
-    if (!analysis) {
-        console.warn('❌ [Analysis] AI analysis failed')
+    // Check AI availability first
+    const aiAvailable = await checkAIAvailability()
+    if (!aiAvailable) {
+        console.warn('❌ [Analysis] AI not available')
         await chrome.storage.local.set({
             currentPageAnalysis: null,
             analysisError: {
@@ -537,22 +574,113 @@ async function analyzeCurrentPage(tabId: number, url: string) {
         return
     }
 
-    console.log(`✅ [Analysis] AI returned: goal + summary + ${analysis.keyPoints.length} key points`)
+    // Parallel analysis with UI updates as each completes
+    const timestamp = Date.now()
 
-    const pageAnalysis: PageAnalysis = {
+    // Initialize partial analysis
+    const partialAnalysis: PageAnalysis = {
         url: normalized,
         title: extraction.title,
-        goal: analysis.goal,
-        summary: analysis.summary,
-        keyPoints: analysis.keyPoints,
-        timestamp: Date.now()
+        timestamp,
+        isComplete: false
     }
 
-    // Store successful analysis and clear any previous errors
+    // Initialize with empty state to show loading indicators
+    await chrome.storage.local.set({
+        currentPageAnalysis: { ...partialAnalysis },
+        analysisError: null
+    })
+
+    console.log('🤖 [Analysis] Starting parallel analysis (3 sessions simultaneously)...')
+
+    // Kick off all three AI sessions in parallel
+    const goalPromise = extractGoal(extraction.paragraphs)
+    const summaryPromise = extractSummary(extraction.paragraphs)
+    const keyPointsPromise = extractKeyPoints(extraction.paragraphs)
+
+    // Track completion state
+    let hasError = false
+
+    // Handle goal completion
+    goalPromise.then(async (goal) => {
+        if (!goal) {
+            console.warn('❌ [Analysis] Failed to extract goal')
+            hasError = true
+            return
+        }
+        partialAnalysis.goal = goal
+        await chrome.storage.local.set({
+            currentPageAnalysis: { ...partialAnalysis },
+            analysisError: null
+        })
+        console.log('📤 [Analysis] Goal sent to UI')
+    }).catch((error) => {
+        console.error('❌ [Analysis] Goal extraction error:', error)
+        hasError = true
+    })
+
+    // Handle summary completion
+    summaryPromise.then(async (summary) => {
+        if (!summary) {
+            console.warn('❌ [Analysis] Failed to extract summary')
+            hasError = true
+            return
+        }
+        partialAnalysis.summary = summary
+        await chrome.storage.local.set({
+            currentPageAnalysis: { ...partialAnalysis },
+            analysisError: null
+        })
+        console.log('📤 [Analysis] Summary sent to UI')
+    }).catch((error) => {
+        console.error('❌ [Analysis] Summary extraction error:', error)
+        hasError = true
+    })
+
+    // Handle key points completion
+    keyPointsPromise.then(async (keyPoints) => {
+        if (!keyPoints || keyPoints.length === 0) {
+            console.warn('❌ [Analysis] Failed to extract key points')
+            hasError = true
+            return
+        }
+        partialAnalysis.keyPoints = keyPoints
+        await chrome.storage.local.set({
+            currentPageAnalysis: { ...partialAnalysis },
+            analysisError: null
+        })
+        console.log(`📤 [Analysis] Key points sent to UI (${keyPoints.length} points)`)
+    }).catch((error) => {
+        console.error('❌ [Analysis] Key points extraction error:', error)
+        hasError = true
+    })
+
+    // Wait for all three to complete
+    const [goal, summary, keyPoints] = await Promise.all([goalPromise, summaryPromise, keyPointsPromise])
+
+    // Check if any failed
+    if (!goal || !summary || !keyPoints || keyPoints.length === 0) {
+        console.warn('❌ [Analysis] One or more AI extractions failed')
+        await chrome.storage.local.set({
+            currentPageAnalysis: null,
+            analysisError: {
+                type: 'ai_failed',
+                message: 'AI analysis partially failed. Some content may not have been extracted.',
+                url: normalized
+            }
+        })
+        return
+    }
+
+    // Mark as complete
+    partialAnalysis.isComplete = true
+    const pageAnalysis: PageAnalysis = partialAnalysis
+
     await chrome.storage.local.set({
         currentPageAnalysis: pageAnalysis,
         analysisError: null
     })
+    console.log('✅ [Analysis] All three extractions complete!')
 
     // Cache the analysis for future use
     await setCachedAnalysis(normalized, pageAnalysis)
