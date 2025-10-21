@@ -27,7 +27,7 @@ type ParagraphSource = {
 type PageExtractionResult = {
     text: string
     title: string
-    paragraphs: Array<{ text: string; xpath: string }>
+    paragraphs: Array<{ text: string; xpath: string; tags: string[] }>
 }
 
 const allowedProtocols = new Set(['http:', 'https:'])
@@ -259,7 +259,7 @@ async function extractPageContent(tabId: number): Promise<PageExtractionResult |
 // Use Chrome Prompt API to analyze page with structured output
 async function analyzePageWithAI(
     text: string,
-    paragraphs: Array<{ text: string; xpath: string }>
+    paragraphs: Array<{ text: string; xpath: string; tags: string[] }>
 ): Promise<{ goal: string; summary: string; keyPoints: KeyPoint[] } | undefined> {
     if (!text?.trim()) {
         return undefined
@@ -314,14 +314,23 @@ The summary should be a cohesive narrative that flows naturally, not just a list
 The paragraphIndices should contain the paragraph numbers (0-indexed) that provide evidence for each key point.`
         })
 
-        // Build prompt with numbered paragraphs
+        // Build prompt with numbered paragraphs and tag metadata
         const numberedParagraphs = paragraphs
-            .map((p, i) => `[${i}] ${p.text}`)
+            .map((p, i) => {
+                const tagInfo = p.tags.length > 0 ? ` [tags: ${p.tags.join(', ')}]` : ''
+                return `[${i}]${tagInfo} ${p.text}`
+            })
             .join('\n\n')
 
         const prompt = `Analyze this web page and extract the goal and key points.
 
-Page content (paragraphs numbered for reference):
+Instructions:
+- Pay attention to HTML tag metadata (e.g., h1, h2, h3 for headings; contains-strong for emphasized text)
+- Headings (h1-h6) often indicate important topics and should be prioritized
+- Content with 'contains-strong' or 'contains-emphasis' may indicate key information
+- Use the tag information to help determine which paragraphs are most important
+
+Page content (paragraphs numbered for reference with HTML tag metadata):
 
 ${numberedParagraphs.slice(0, 60000)}`
 
@@ -349,8 +358,10 @@ ${numberedParagraphs.slice(0, 60000)}`
 
         // Map to our internal KeyPoint format with sources
         const keyPoints: KeyPoint[] = result.keyPoints.map((kp: any, index: number) => {
-            const sources: ParagraphSource[] = (kp.paragraphIndices || [])
+            const paragraphIndices = (kp.paragraphIndices || [])
                 .filter((idx: number) => idx >= 0 && idx < paragraphs.length)
+
+            const sources: ParagraphSource[] = paragraphIndices
                 .map((idx: number) => ({
                     text: paragraphs[idx].text,
                     xpath: paragraphs[idx].xpath
@@ -361,12 +372,16 @@ ${numberedParagraphs.slice(0, 60000)}`
                 console.log(`🧠 [Debug] Key Point ${index + 1} Reasoning:`, kp.reasoning)
             }
 
+            // Store the smallest paragraph index for sorting
+            const smallestIndex = paragraphIndices.length > 0 ? Math.min(...paragraphIndices) : 999999
+
             return {
                 id: `kp-${index}`,
                 title: kp.title || 'Key Point',
                 text: kp.text,
                 reasoning: kp.reasoning, // Store but don't show in UI
-                sources
+                sources,
+                _sortIndex: smallestIndex // Temporary field for sorting
             }
         })
 
@@ -375,7 +390,16 @@ ${numberedParagraphs.slice(0, 60000)}`
             return undefined
         }
 
-        console.log(`✅ Processed ${keyPoints.length} key points with sources`)
+        // Sort key points by their smallest referenced paragraph index (reading order)
+        keyPoints.sort((a, b) => (a._sortIndex || 0) - (b._sortIndex || 0))
+
+        // Re-assign IDs after sorting to maintain sequential numbering
+        keyPoints.forEach((kp, idx) => {
+            kp.id = `kp-${idx}`
+            delete (kp as any)._sortIndex // Remove temporary sorting field
+        })
+
+        console.log(`✅ Processed ${keyPoints.length} key points with sources (sorted by reading order)`)
 
         // Validate summary
         const summary = result.summary || ''

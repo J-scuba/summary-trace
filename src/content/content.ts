@@ -163,8 +163,51 @@ function collectPageContent(): PageExtractionResult {
         return cleaned.trim()
     }
 
-    // Collect paragraphs with their XPaths and element references
-    const paragraphs: Array<{ text: string; xpath: string; element: Element }> = []
+    // Helper to extract semantic HTML tag information from element
+    function extractTagMetadata(element: Element): string[] {
+        const tags: string[] = []
+
+        // Add the element's own tag
+        const tagName = element.tagName.toLowerCase()
+        tags.push(tagName)
+
+        // Check for emphasis/importance tags within the element
+        const strongElements = element.querySelectorAll('strong, b')
+        if (strongElements.length > 0) {
+            tags.push('contains-strong')
+        }
+
+        const emElements = element.querySelectorAll('em, i')
+        if (emElements.length > 0) {
+            tags.push('contains-emphasis')
+        }
+
+        const markElements = element.querySelectorAll('mark')
+        if (markElements.length > 0) {
+            tags.push('contains-highlight')
+        }
+
+        // Check parent context for semantic importance
+        let parent = element.parentElement
+        let depth = 0
+        while (parent && depth < 3) {
+            const parentTag = parent.tagName.toLowerCase()
+            if (['header', 'nav', 'aside', 'footer'].includes(parentTag)) {
+                tags.push(`in-${parentTag}`)
+                break
+            }
+            if (['article', 'section'].includes(parentTag)) {
+                tags.push(`in-${parentTag}`)
+            }
+            parent = parent.parentElement
+            depth++
+        }
+
+        return tags
+    }
+
+    // Collect paragraphs with their XPaths, tags, and element references
+    const paragraphs: Array<{ text: string; xpath: string; tags: string[]; element: Element }> = []
     const main = document.querySelector('main') || document.body
 
     console.log('📍 [Content Extraction] Target container:', main.tagName,
@@ -206,9 +249,11 @@ function collectPageContent(): PageExtractionResult {
         // Only include substantial paragraphs (at least 50 chars) and avoid duplicates
         if (!seenTexts.has(text)) {
             seenTexts.add(text)
+            const tags = extractTagMetadata(element)
             paragraphs.push({
                 text,
                 xpath: getXPath(element),
+                tags,
                 element
             })
         } else {
@@ -224,7 +269,7 @@ function collectPageContent(): PageExtractionResult {
   - Valid paragraphs: ${paragraphs.length}`)
 
     // Filter out parent elements - remove any paragraph whose element contains another paragraph's element
-    const filteredParagraphs: Array<{ text: string; xpath: string; element: Element }> = []
+    const filteredParagraphs: Array<{ text: string; xpath: string; tags: string[]; element: Element }> = []
     let parentCount = 0
 
     for (let i = 0; i < paragraphs.length; i++) {
@@ -254,10 +299,11 @@ function collectPageContent(): PageExtractionResult {
     console.log(`📊 [Content Extraction] Final stats:
   - Valid paragraphs after parent filtering: ${filteredParagraphs.length}`)
 
-    // Remove element references (only keep text and xpath)
+    // Remove element references (only keep text, xpath, and tags)
     const finalParagraphs = filteredParagraphs.map(p => ({
         text: p.text,
-        xpath: p.xpath
+        xpath: p.xpath,
+        tags: p.tags
     }))
 
     // If we didn't find enough paragraphs, try getting broader content
@@ -274,7 +320,8 @@ function collectPageContent(): PageExtractionResult {
             lines.slice(0, 100).forEach((line, idx) => {
                 finalParagraphs.push({
                     text: line.trim(),
-                    xpath: `/html/body[pseudo-${idx}]`
+                    xpath: `/html/body[pseudo-${idx}]`,
+                    tags: ['body'] // Fallback paragraphs from body
                 })
             })
             console.log(`  Added ${finalParagraphs.length} pseudo-paragraphs from body text`)
