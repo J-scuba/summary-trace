@@ -338,17 +338,33 @@ Content: ${firstParagraphs.slice(0, 1000)}`
 
         console.log('🤖 [Step 1/3] Streaming goal extraction...')
 
+        // Benchmarking: Start time
+        const startTime = performance.now()
+        let firstChunkTime: number | null = null
+
         let fullGoal = ''
         const stream = await session.promptStreaming(prompt)
 
         for await (const chunk of stream) {
+            // Benchmark: Time to first chunk
+            if (firstChunkTime === null) {
+                firstChunkTime = performance.now()
+                const ttfc = ((firstChunkTime - startTime) / 1000).toFixed(2)
+                console.log(`⏱️  [Goal] Time to first chunk: ${ttfc}s`)
+            }
+
             fullGoal += chunk
             onChunk(chunk)
         }
 
         await session.destroy()
 
-        console.log('✅ [Step 1/3] Goal extracted:', fullGoal.trim())
+        // Benchmark: Total time
+        const endTime = performance.now()
+        const totalTime = ((endTime - startTime) / 1000).toFixed(2)
+        console.log(`⏱️  [Goal] Total time: ${totalTime}s`)
+        console.log(`✅ [Step 1/3] Goal extracted: "${fullGoal.trim()}"`)
+
         return fullGoal.trim()
     } catch (error) {
         console.error('❌ Goal extraction failed:', error)
@@ -386,17 +402,33 @@ Content: ${mainContent.slice(0, 2000)}`
 
         console.log('🤖 [Step 2/3] Streaming summary extraction...')
 
+        // Benchmarking: Start time
+        const startTime = performance.now()
+        let firstChunkTime: number | null = null
+
         let fullSummary = ''
         const stream = await session.promptStreaming(prompt)
 
         for await (const chunk of stream) {
+            // Benchmark: Time to first chunk
+            if (firstChunkTime === null) {
+                firstChunkTime = performance.now()
+                const ttfc = ((firstChunkTime - startTime) / 1000).toFixed(2)
+                console.log(`⏱️  [Summary] Time to first chunk: ${ttfc}s`)
+            }
+
             fullSummary += chunk
             onChunk(chunk)
         }
 
         await session.destroy()
 
-        console.log('✅ [Step 2/3] Summary extracted:', fullSummary.trim())
+        // Benchmark: Total time
+        const endTime = performance.now()
+        const totalTime = ((endTime - startTime) / 1000).toFixed(2)
+        console.log(`⏱️  [Summary] Total time: ${totalTime}s`)
+        console.log(`✅ [Step 2/3] Summary extracted: "${fullSummary.trim()}"`)
+
         return fullSummary.trim()
     } catch (error) {
         console.error('❌ Summary extraction failed:', error)
@@ -428,7 +460,17 @@ Page content:
 ${numberedParagraphs.slice(0, 60000)}`
 
         console.log('🤖 [Step 3/3] Extracting key points...')
+
+        // Benchmarking: Start time
+        const startTime = performance.now()
+
         const response = await session.prompt(prompt, { responseConstraint: KeyPointsSchema })
+
+        // Benchmark: Response time
+        const responseTime = performance.now()
+        const ttfr = ((responseTime - startTime) / 1000).toFixed(2)
+        console.log(`⏱️  [Key Points] Time to response: ${ttfr}s`)
+
         const jsonMatch = response.match(/\{[\s\S]*\}/)
         if (!jsonMatch) return undefined
 
@@ -478,7 +520,12 @@ ${numberedParagraphs.slice(0, 60000)}`
             delete (kp as any)._sortIndex
         })
 
+        // Benchmark: Total time
+        const endTime = performance.now()
+        const totalTime = ((endTime - startTime) / 1000).toFixed(2)
+        console.log(`⏱️  [Key Points] Total time: ${totalTime}s`)
         console.log(`✅ [Step 3/3] Extracted ${keyPoints.length} key points (sorted by reading order)`)
+
         return keyPoints
     } catch (error) {
         console.error('❌ Key points extraction failed:', error)
