@@ -41,6 +41,9 @@ let goalSession: any = null
 let summarySession: any = null
 let keyPointsSession: any = null
 
+// Store current page paragraphs for Q&A
+let currentPageParagraphs: Array<{ text: string; xpath: string; tags: string[] }> = []
+
 // {
 //   "goal": "one sentence describing the page's main purpose",
 //   "keyPoints": [
@@ -596,6 +599,90 @@ ${numberedParagraphs.slice(0, 60000)}`
     }
 }
 
+// Answer user question using the keyPoints session
+async function answerQuestion(question: string): Promise<{ answer: string; paragraphIndices: number[] } | undefined> {
+    console.log('❓ [Q&A] Processing question:', question)
+
+    if (!keyPointsSession) {
+        console.error('❌ [Q&A] Key points session not initialized')
+        return undefined
+    }
+
+    if (currentPageParagraphs.length === 0) {
+        console.error('❌ [Q&A] No paragraphs available. Run analysis first.')
+        return undefined
+    }
+
+    try {
+        const numberedParagraphs = buildNumberedParagraphs(currentPageParagraphs)
+
+        const qaSchema = {
+            type: 'object',
+            properties: {
+                answer: {
+                    type: 'string',
+                    description: 'The answer to the user\'s question based on the page content'
+                },
+                paragraphIndices: {
+                    type: 'array',
+                    items: { type: 'number' },
+                    description: 'Array of paragraph indices (0-indexed) that support this answer'
+                }
+            },
+            required: ['answer', 'paragraphIndices']
+        }
+
+        const prompt = `Answer the following question based on the page content. Reference specific paragraphs that support your answer.
+
+Question: ${question}
+
+Instructions:
+- Provide a clear, concise answer (2-4 sentences)
+- Include paragraphIndices array with the paragraph numbers that support your answer
+- Only reference paragraphs that are directly relevant
+
+Page content:
+
+${numberedParagraphs.slice(0, 6000)}`
+
+        console.log('🤖 [Q&A] Sending question to AI...')
+        const startTime = performance.now()
+
+        const response = await keyPointsSession.prompt(prompt, { responseConstraint: qaSchema })
+
+        const endTime = performance.now()
+        const totalTime = ((endTime - startTime) / 1000).toFixed(2)
+        console.log(`⏱️  [Q&A] Response time: ${totalTime}s`)
+
+        const jsonMatch = response.match(/\{[\s\S]*\}/)
+        if (!jsonMatch) {
+            console.error('❌ [Q&A] Invalid JSON response')
+            return undefined
+        }
+
+        const result = JSON.parse(jsonMatch[0])
+
+        if (!result.answer) {
+            console.error('❌ [Q&A] Missing answer in response')
+            return undefined
+        }
+
+        // Validate paragraph indices
+        const validIndices = (result.paragraphIndices || [])
+            .filter((idx: number) => idx >= 0 && idx < currentPageParagraphs.length)
+
+        console.log(`✅ [Q&A] Answer generated (${validIndices.length} source paragraphs)`)
+
+        return {
+            answer: result.answer,
+            paragraphIndices: validIndices
+        }
+    } catch (error) {
+        console.error('❌ [Q&A] Failed:', error)
+        return undefined
+    }
+}
+
 async function analyzeCurrentPage(tabId: number, url: string) {
     console.log('🚀 [Analysis] Starting analysis for:', url)
     console.log('   Tab ID:', tabId)
@@ -725,6 +812,10 @@ async function analyzeCurrentPage(tabId: number, url: string) {
         currentPageAnalysis: { ...partialAnalysis },
         analysisError: null
     })
+
+    // Store paragraphs for Q&A
+    currentPageParagraphs = extraction.paragraphs
+    console.log(`📚 [Q&A] Stored ${currentPageParagraphs.length} paragraphs for Q&A`)
 
     console.log('🤖 [Analysis] Starting parallel analysis with streaming (3 sessions simultaneously)...')
 
@@ -893,6 +984,25 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             sendResponse({ success: true })
         }).catch((error) => {
             console.error('Failed to destroy sessions:', error)
+            sendResponse({ success: false, error: error.message })
+        })
+        return true
+    }
+
+    if (message.type === 'ASK_QUESTION') {
+        console.log('❓ [Q&A] Received question:', message.question)
+        answerQuestion(message.question).then((result) => {
+            if (result) {
+                sendResponse({
+                    success: true,
+                    answer: result.answer,
+                    paragraphIndices: result.paragraphIndices
+                })
+            } else {
+                sendResponse({ success: false, error: 'Failed to get answer' })
+            }
+        }).catch((error) => {
+            console.error('❌ [Q&A] Error:', error)
             sendResponse({ success: false, error: error.message })
         })
         return true

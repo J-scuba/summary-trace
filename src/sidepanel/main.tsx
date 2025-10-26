@@ -35,12 +35,20 @@ type AnalysisError = {
     }
 }
 
+type QAAnswer = {
+    answer: string
+    paragraphIndices: number[]
+}
+
 function App() {
     const [analysis, setAnalysis] = createSignal<PageAnalysis | null>(null)
     const [error, setError] = createSignal<AnalysisError | null>(null)
     const [loading, setLoading] = createSignal(true)
     const [hoveredPointId, setHoveredPointId] = createSignal<string | null>(null)
     const [lockedPointId, setLockedPointId] = createSignal<string | null>(null)
+    const [userQuestion, setUserQuestion] = createSignal<string>('')
+    const [qaAnswer, setQaAnswer] = createSignal<QAAnswer | null>(null)
+    const [qaLoading, setQaLoading] = createSignal(false)
 
     const loadAnalysis = () => {
         if (typeof chrome === 'undefined' || !chrome.storage?.local) {
@@ -67,9 +75,60 @@ function App() {
         setLoading(true)
         setError(null)
         setAnalysis(null) // Clear current analysis to force UI update
+
+        // Reset Q&A state for new analysis
+        setUserQuestion('')
+        setQaAnswer(null)
+        setQaLoading(false)
+
         chrome.runtime.sendMessage({ type: 'ANALYZE_CURRENT_TAB' }, (response) => {
             if (response?.success) {
                 console.log('Analysis requested')
+            }
+        })
+    }
+
+    // Ask a question about the page
+    const askQuestion = () => {
+        const question = userQuestion().trim()
+        if (!question) return
+
+        setQaLoading(true)
+        setQaAnswer(null)
+
+        chrome.runtime.sendMessage({
+            type: 'ASK_QUESTION',
+            question
+        }, (response) => {
+            setQaLoading(false)
+            if (response?.success && response.answer) {
+                setQaAnswer({
+                    answer: response.answer,
+                    paragraphIndices: response.paragraphIndices || []
+                })
+
+                // Highlight the referenced paragraphs
+                if (response.paragraphIndices && response.paragraphIndices.length > 0) {
+                    const currentAnalysis = analysis()
+                    if (currentAnalysis && currentAnalysis.keyPoints) {
+                        // Map paragraph indices to xpaths
+                        const allParagraphs = currentAnalysis.keyPoints.flatMap(kp => kp.sources)
+                        const xpaths = response.paragraphIndices
+                            .map((idx: number) => allParagraphs[idx]?.xpath)
+                            .filter((xpath: string | undefined) => xpath !== undefined)
+
+                        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+                            if (tabs[0]?.id) {
+                                chrome.tabs.sendMessage(tabs[0].id, {
+                                    type: 'HIGHLIGHT_PARAGRAPHS',
+                                    xpaths
+                                })
+                            }
+                        })
+                    }
+                }
+            } else {
+                console.error('Failed to get answer:', response?.error)
             }
         })
     }
@@ -352,6 +411,57 @@ function App() {
                         <div class="loading">
                             <div class="spinner"></div>
                             <p>Extracting key points...</p>
+                        </div>
+                    </Show>
+
+                    {/* Q&A Section - Only show when key points are extracted */}
+                    <Show when={analysis()!.keyPoints && analysis()!.keyPoints.length > 0}>
+                        <div class="qa-section">
+                            <h4>Ask a Question</h4>
+                            <div class="qa-input-container">
+                                <textarea
+                                    class="qa-input"
+                                    placeholder="Ask anything about this page..."
+                                    value={userQuestion()}
+                                    onInput={(e) => setUserQuestion(e.currentTarget.value)}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter' && !e.shiftKey) {
+                                            e.preventDefault()
+                                            askQuestion()
+                                        }
+                                    }}
+                                    rows={2}
+                                    disabled={qaLoading()}
+                                />
+                                <button
+                                    class="qa-button"
+                                    onClick={askQuestion}
+                                    disabled={qaLoading() || !userQuestion().trim()}
+                                >
+                                    {qaLoading() ? 'Thinking...' : 'Ask'}
+                                </button>
+                            </div>
+
+                            <Show when={qaLoading()}>
+                                <div class="qa-loading">
+                                    <div class="spinner"></div>
+                                    <p>Finding answer...</p>
+                                </div>
+                            </Show>
+
+                            <Show when={!qaLoading() && qaAnswer()}>
+                                <div class="qa-answer">
+                                    <h5>Answer:</h5>
+                                    <p class="qa-answer-text">{qaAnswer()!.answer}</p>
+                                    <Show when={qaAnswer()!.paragraphIndices.length > 0}>
+                                        <div class="qa-sources">
+                                            <small>
+                                                Referenced {qaAnswer()!.paragraphIndices.length} paragraph{qaAnswer()!.paragraphIndices.length !== 1 ? 's' : ''} (highlighted on page)
+                                            </small>
+                                        </div>
+                                    </Show>
+                                </div>
+                            </Show>
                         </div>
                     </Show>
 
