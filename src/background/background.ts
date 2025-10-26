@@ -285,6 +285,14 @@ async function extractPageContent(tabId: number): Promise<PageExtractionResult |
 // Helper to check AI availability
 async function checkAIAvailability(): Promise<boolean> {
     try {
+        // Check if user activation is present when API might not be ready
+        if (navigator.userActivation && navigator.userActivation.isActive) {
+            console.log('✅ User activation detected')
+        } else {
+            console.log('⚠️  No user activation detected')
+            return false
+        }
+
         const availability = LanguageModel.availability()
         console.log('🤖 Prompt API availability:', availability)
 
