@@ -683,9 +683,10 @@ ${numberedParagraphs.slice(0, 6000)}`
     }
 }
 
-async function analyzeCurrentPage(tabId: number, url: string) {
+async function analyzeCurrentPage(tabId: number, url: string, forceRegenerate: boolean = false) {
     console.log('🚀 [Analysis] Starting analysis for:', url)
     console.log('   Tab ID:', tabId)
+    console.log('   Force regenerate:', forceRegenerate)
 
     // Check if URL is analyzable (not chrome://, extension://, etc.)
     try {
@@ -721,10 +722,11 @@ async function analyzeCurrentPage(tabId: number, url: string) {
         return
     }
 
-    // Check cache first
-    const cachedAnalysis = await getCachedAnalysis(normalized)
-    if (cachedAnalysis) {
-        console.log('✅ [Analysis] Using cached analysis')
+    // Check cache first (unless force regenerate)
+    if (!forceRegenerate) {
+        const cachedAnalysis = await getCachedAnalysis(normalized)
+        if (cachedAnalysis) {
+            console.log('✅ [Analysis] Using cached analysis')
         // Clear first to ensure storage.onChanged fires
         await chrome.storage.local.set({
             currentPageAnalysis: null,
@@ -736,6 +738,7 @@ async function analyzeCurrentPage(tabId: number, url: string) {
             analysisError: null
         })
         return
+        }
     }
 
     console.log('📥 [Analysis] No cache found, extracting page content...')
@@ -914,15 +917,15 @@ async function analyzeCurrentPage(tabId: number, url: string) {
     await resetAISessions()
 }
 
-function scheduleAnalysis(tabId: number, url: string) {
-    console.debug('Scheduling analysis for tab', tabId)
+function scheduleAnalysis(tabId: number, url: string, forceRegenerate: boolean = false) {
+    console.debug('Scheduling analysis for tab', tabId, 'forceRegenerate:', forceRegenerate)
 
     if (analyzingTabs.has(tabId)) {
         console.warn('Analysis already in progress for tab', tabId)
         return
     }
 
-    const job = analyzeCurrentPage(tabId, url)
+    const job = analyzeCurrentPage(tabId, url, forceRegenerate)
         .catch((error) => {
             console.warn('Page analysis failed', error)
         })
@@ -958,7 +961,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
             const tab = tabs[0]
             if (tab?.id && tab.url) {
-                scheduleAnalysis(tab.id, tab.url)
+                const forceRegenerate = message.forceRegenerate || false
+                scheduleAnalysis(tab.id, tab.url, forceRegenerate)
                 sendResponse({ success: true })
             } else {
                 sendResponse({ success: false, error: 'No active tab' })

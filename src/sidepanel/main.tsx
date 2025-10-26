@@ -49,6 +49,7 @@ function App() {
     const [userQuestion, setUserQuestion] = createSignal<string>('')
     const [qaAnswer, setQaAnswer] = createSignal<QAAnswer | null>(null)
     const [qaLoading, setQaLoading] = createSignal(false)
+    const [qaAnswerLocked, setQaAnswerLocked] = createSignal(false)
 
     const loadAnalysis = () => {
         if (typeof chrome === 'undefined' || !chrome.storage?.local) {
@@ -80,10 +81,14 @@ function App() {
         setUserQuestion('')
         setQaAnswer(null)
         setQaLoading(false)
+        setQaAnswerLocked(false)
 
-        chrome.runtime.sendMessage({ type: 'ANALYZE_CURRENT_TAB' }, (response) => {
+        chrome.runtime.sendMessage({
+            type: 'ANALYZE_CURRENT_TAB',
+            forceRegenerate: true
+        }, (response) => {
             if (response?.success) {
-                console.log('Analysis requested')
+                console.log('Analysis requested (force regenerate)')
             }
         })
     }
@@ -168,6 +173,112 @@ function App() {
                 })
             }
         })
+    }
+
+    // Highlight paragraphs when hovering over Q&A answer
+    const handleAnswerHover = (isHovering: boolean) => {
+        // Don't update hover if a point is locked or answer is locked
+        if (lockedPointId() || qaAnswerLocked()) {
+            return
+        }
+
+        if (!isHovering) {
+            // Clear highlights
+            chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+                if (tabs[0]?.id) {
+                    chrome.tabs.sendMessage(tabs[0].id, {
+                        type: 'CLEAR_HIGHLIGHTS'
+                    })
+                }
+            })
+            return
+        }
+
+        const answer = qaAnswer()
+        if (!answer || !answer.paragraphIndices || answer.paragraphIndices.length === 0) {
+            return
+        }
+
+        // Get all paragraphs from key points to map indices to xpaths
+        const currentAnalysis = analysis()
+        if (!currentAnalysis || !currentAnalysis.keyPoints) {
+            return
+        }
+
+        // Build a flat list of all paragraphs with their xpaths
+        const allParagraphs = currentAnalysis.keyPoints.flatMap(kp => kp.sources)
+
+        // Map paragraph indices to xpaths
+        const xpaths = answer.paragraphIndices
+            .map(idx => allParagraphs[idx]?.xpath)
+            .filter(xpath => xpath !== undefined)
+
+        if (xpaths.length === 0) {
+            return
+        }
+
+        // Send message to content script to highlight
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+            if (tabs[0]?.id) {
+                chrome.tabs.sendMessage(tabs[0].id, {
+                    type: 'HIGHLIGHT_PARAGRAPHS',
+                    xpaths
+                })
+            }
+        })
+    }
+
+    // Handle Q&A answer click (lock/unlock)
+    const handleAnswerClick = () => {
+        if (qaAnswerLocked()) {
+            // Unlock - clicking again
+            setQaAnswerLocked(false)
+            // Clear highlights
+            chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+                if (tabs[0]?.id) {
+                    chrome.tabs.sendMessage(tabs[0].id, {
+                        type: 'CLEAR_HIGHLIGHTS'
+                    })
+                }
+            })
+        } else {
+            // Lock to this answer
+            setQaAnswerLocked(true)
+            // Clear any locked key points
+            setLockedPointId(null)
+
+            const answer = qaAnswer()
+            if (!answer || !answer.paragraphIndices || answer.paragraphIndices.length === 0) {
+                return
+            }
+
+            const currentAnalysis = analysis()
+            if (!currentAnalysis || !currentAnalysis.keyPoints) {
+                return
+            }
+
+            // Build a flat list of all paragraphs with their xpaths
+            const allParagraphs = currentAnalysis.keyPoints.flatMap(kp => kp.sources)
+
+            // Map paragraph indices to xpaths
+            const xpaths = answer.paragraphIndices
+                .map(idx => allParagraphs[idx]?.xpath)
+                .filter(xpath => xpath !== undefined)
+
+            if (xpaths.length === 0) {
+                return
+            }
+
+            // Highlight paragraphs
+            chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+                if (tabs[0]?.id) {
+                    chrome.tabs.sendMessage(tabs[0].id, {
+                        type: 'HIGHLIGHT_PARAGRAPHS',
+                        xpaths
+                    })
+                }
+            })
+        }
     }
 
     // Handle key point click (lock/unlock)
@@ -450,13 +561,18 @@ function App() {
                             </Show>
 
                             <Show when={!qaLoading() && qaAnswer()}>
-                                <div class="qa-answer">
+                                <div
+                                    class={qaAnswerLocked() ? "qa-answer locked" : "qa-answer"}
+                                    onMouseEnter={() => handleAnswerHover(true)}
+                                    onMouseLeave={() => handleAnswerHover(false)}
+                                    onClick={handleAnswerClick}
+                                >
                                     <h5>Answer:</h5>
                                     <p class="qa-answer-text">{qaAnswer()!.answer}</p>
                                     <Show when={qaAnswer()!.paragraphIndices.length > 0}>
                                         <div class="qa-sources">
                                             <small>
-                                                Referenced {qaAnswer()!.paragraphIndices.length} paragraph{qaAnswer()!.paragraphIndices.length !== 1 ? 's' : ''} (highlighted on page)
+                                                Referenced {qaAnswer()!.paragraphIndices.length} paragraph{qaAnswer()!.paragraphIndices.length !== 1 ? 's' : ''} (click to lock highlight)
                                             </small>
                                         </div>
                                     </Show>

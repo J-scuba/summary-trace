@@ -425,6 +425,26 @@ body {
     background: white;
     border-left: 3px solid #4285f4;
     border-radius: 4px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.qa-answer:hover {
+    background: #e8f0fe;
+    box-shadow: 0 2px 4px rgba(26, 115, 232, 0.1);
+    transform: translateY(-1px);
+}
+
+.qa-answer.locked {
+    background: #fff3e0;
+    border-color: #ff9800;
+    border-width: 2px;
+    box-shadow: 0 2px 8px rgba(255, 152, 0, 0.2);
+}
+
+.qa-answer.locked:hover {
+    background: #ffe0b2;
+    border-color: #f57c00;
 }
 
 .qa-answer h5 {
