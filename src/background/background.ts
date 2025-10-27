@@ -530,7 +530,7 @@ Instructions:
 
 Page content:
 
-${numberedParagraphs.slice(0, 60000)}`
+${numberedParagraphs.slice(0, 6000)}`
 
         console.log('🤖 [Step 3/3] Extracting key points...')
 
@@ -606,7 +606,7 @@ ${numberedParagraphs.slice(0, 60000)}`
 }
 
 // Answer user question using the keyPoints session
-async function answerQuestion(question: string): Promise<{ answer: string; paragraphIndices: number[] } | undefined> {
+async function answerQuestion(question: string): Promise<{ answer: string; paragraphIndices: number[]; xpaths: string[] } | undefined> {
     console.log('❓ [Q&A] Processing question:', question)
 
     if (!keyPointsSession) {
@@ -673,15 +673,21 @@ ${numberedParagraphs.slice(0, 6000)}`
             return undefined
         }
 
-        // Validate paragraph indices
+        // Validate paragraph indices and map to xpaths
         const validIndices = (result.paragraphIndices || [])
             .filter((idx: number) => idx >= 0 && idx < currentPageParagraphs.length)
 
-        console.log(`✅ [Q&A] Answer generated (${validIndices.length} source paragraphs)`)
+        // Map indices to xpaths from the actual paragraphs
+        const xpaths = validIndices
+            .map((idx: number) => currentPageParagraphs[idx].xpath)
+            .filter((xpath: string) => xpath !== undefined)
+
+        console.log(`✅ [Q&A] Answer generated (${validIndices.length} source paragraphs, ${xpaths.length} valid xpaths)`)
 
         return {
             answer: result.answer,
-            paragraphIndices: validIndices
+            paragraphIndices: validIndices,
+            xpaths
         }
     } catch (error) {
         console.error('❌ [Q&A] Failed:', error)
@@ -1006,7 +1012,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
                 sendResponse({
                     success: true,
                     answer: result.answer,
-                    paragraphIndices: result.paragraphIndices
+                    paragraphIndices: result.paragraphIndices,
+                    xpaths: result.xpaths
                 })
             } else {
                 sendResponse({ success: false, error: 'Failed to get answer' })

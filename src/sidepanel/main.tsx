@@ -38,6 +38,7 @@ type AnalysisError = {
 type QAAnswer = {
     answer: string
     paragraphIndices: number[]
+    xpaths: string[]
 }
 
 function App() {
@@ -109,28 +110,20 @@ function App() {
             if (response?.success && response.answer) {
                 setQaAnswer({
                     answer: response.answer,
-                    paragraphIndices: response.paragraphIndices || []
+                    paragraphIndices: response.paragraphIndices || [],
+                    xpaths: response.xpaths || []
                 })
 
-                // Highlight the referenced paragraphs
-                if (response.paragraphIndices && response.paragraphIndices.length > 0) {
-                    const currentAnalysis = analysis()
-                    if (currentAnalysis && currentAnalysis.keyPoints) {
-                        // Map paragraph indices to xpaths
-                        const allParagraphs = currentAnalysis.keyPoints.flatMap(kp => kp.sources)
-                        const xpaths = response.paragraphIndices
-                            .map((idx: number) => allParagraphs[idx]?.xpath)
-                            .filter((xpath: string | undefined) => xpath !== undefined)
-
-                        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-                            if (tabs[0]?.id) {
-                                chrome.tabs.sendMessage(tabs[0].id, {
-                                    type: 'HIGHLIGHT_PARAGRAPHS',
-                                    xpaths
-                                })
-                            }
-                        })
-                    }
+                // Highlight the referenced paragraphs using the xpaths from the response
+                if (response.xpaths && response.xpaths.length > 0) {
+                    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+                        if (tabs[0]?.id) {
+                            chrome.tabs.sendMessage(tabs[0].id, {
+                                type: 'HIGHLIGHT_PARAGRAPHS',
+                                xpaths: response.xpaths
+                            })
+                        }
+                    })
                 }
             } else {
                 console.error('Failed to get answer:', response?.error)
@@ -195,34 +188,16 @@ function App() {
         }
 
         const answer = qaAnswer()
-        if (!answer || !answer.paragraphIndices || answer.paragraphIndices.length === 0) {
+        if (!answer || !answer.xpaths || answer.xpaths.length === 0) {
             return
         }
 
-        // Get all paragraphs from key points to map indices to xpaths
-        const currentAnalysis = analysis()
-        if (!currentAnalysis || !currentAnalysis.keyPoints) {
-            return
-        }
-
-        // Build a flat list of all paragraphs with their xpaths
-        const allParagraphs = currentAnalysis.keyPoints.flatMap(kp => kp.sources)
-
-        // Map paragraph indices to xpaths
-        const xpaths = answer.paragraphIndices
-            .map(idx => allParagraphs[idx]?.xpath)
-            .filter(xpath => xpath !== undefined)
-
-        if (xpaths.length === 0) {
-            return
-        }
-
-        // Send message to content script to highlight
+        // Send message to content script to highlight using xpaths from the answer
         chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
             if (tabs[0]?.id) {
                 chrome.tabs.sendMessage(tabs[0].id, {
                     type: 'HIGHLIGHT_PARAGRAPHS',
-                    xpaths
+                    xpaths: answer.xpaths
                 })
             }
         })
@@ -248,33 +223,16 @@ function App() {
             setLockedPointId(null)
 
             const answer = qaAnswer()
-            if (!answer || !answer.paragraphIndices || answer.paragraphIndices.length === 0) {
+            if (!answer || !answer.xpaths || answer.xpaths.length === 0) {
                 return
             }
 
-            const currentAnalysis = analysis()
-            if (!currentAnalysis || !currentAnalysis.keyPoints) {
-                return
-            }
-
-            // Build a flat list of all paragraphs with their xpaths
-            const allParagraphs = currentAnalysis.keyPoints.flatMap(kp => kp.sources)
-
-            // Map paragraph indices to xpaths
-            const xpaths = answer.paragraphIndices
-                .map(idx => allParagraphs[idx]?.xpath)
-                .filter(xpath => xpath !== undefined)
-
-            if (xpaths.length === 0) {
-                return
-            }
-
-            // Highlight paragraphs
+            // Highlight paragraphs using xpaths from the answer
             chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
                 if (tabs[0]?.id) {
                     chrome.tabs.sendMessage(tabs[0].id, {
                         type: 'HIGHLIGHT_PARAGRAPHS',
-                        xpaths
+                        xpaths: answer.xpaths
                     })
                 }
             })
